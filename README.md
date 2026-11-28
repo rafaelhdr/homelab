@@ -14,7 +14,7 @@ deployment mechanism now.
 | [AdGuard Home](https://adguard.com) | DNS |
 | [Jellyfin](https://jellyfin.org) | Media streaming |
 | [Hermes](https://github.com/NousResearch/hermes-agent) | AI agent in Matrix |
-| [Glance](https://github.com/glanceapp/glance) | Dashboard: service status + Claude Code usage |
+| [Glance](https://github.com/glanceapp/glance) | Dashboard: host + per-container resources, service status, Claude Code usage |
 
 Full service notes (env, data layout, gotchas): [`containerd/README.md`](containerd/README.md).
 

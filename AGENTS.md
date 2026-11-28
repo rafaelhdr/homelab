@@ -44,9 +44,10 @@ Immich's own scheduled DB backup (Administration → Settings → Backup in the 
 │   ├── README.md               # Per-service notes (data layout, gotchas)
 │   ├── hermes/                 # Hermes personas + .example config seeds
 │   └── glance/                 # Glance module, `include`d by the main compose file
-│       ├── docker-compose.yml  #   glance + claude-usage services
+│       ├── docker-compose.yml  #   glance + claude-usage + container-stats services
 │       ├── config/             #   glance.yml + widgets/ (one file per widget)
-│       └── claude-usage/       #   Stdlib-Python API behind the Claude usage widget
+│       ├── claude-usage/       #   Stdlib-Python API behind the Claude usage widget
+│       └── container-stats/    #   Stdlib-Python API behind the Containers widget
 ├── ansible/                    # Kopia Immich backup timer (systemd), via `just deploy`
 ├── restore-drill/              # Scripts for the throwaway Immich restore-drill instance
 ├── .claude/skills/restore-drill/  # The restore-drill skill itself

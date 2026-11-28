@@ -4,8 +4,9 @@ services:
 
   #
   # Glance
-  # Dashboard at http://dash.internal: status of every service in this stack
-  # plus Claude Code token usage (from claude-usage below). Config lives in
+  # Dashboard at http://dash.internal: host resources, status of every
+  # service in this stack, per-container usage (from container-stats below)
+  # and Claude Code token usage (from claude-usage below). Config lives in
   # config/ (glance.yml + widgets/) and is reloaded on save.
   # Source: https://github.com/glanceapp/glance
   #
@@ -18,6 +19,9 @@ services:
     volumes:
       - ./config:/app/config:ro
       - /etc/localtime:/etc/localtime:ro
+      # For the server-stats disk bar (config/widgets/server-stats.yml).
+      # Read-only; Glance only calls statfs on it.
+      - /:/host/root:ro
 
   #
   # Claude usage
@@ -38,3 +42,25 @@ services:
       - ${HOME}/.claude/projects:/claude/projects:ro
       # Day boundaries and the 5h-window reset time use the host timezone.
       - /etc/localtime:/etc/localtime:ro
+
+  #
+  # Container stats
+  # Backend for the Containers widget (config/widgets/containers.yml): a
+  # stdlib-Python JSON API reporting CPU and memory per running container.
+  # Reads the host's cgroup v2 tree and nerdctl's name store (container
+  # ID -> name), both read-only. Source: ./container-stats/server.py
+  #
+  # The nerdctl path is the rootless one; for rootful nerdctl mount
+  # /var/lib/nerdctl instead.
+  #
+  # No host port: only Glance talks to it, over the compose network.
+  #
+  container-stats:
+    container_name: container_stats
+    image: docker.io/library/python:3.13-alpine
+    restart: unless-stopped
+    command: ["python", "-u", "/app/server.py"]
+    volumes:
+      - ./container-stats:/app:ro
+      - /sys/fs/cgroup:/host/cgroup:ro
+      - ${HOME}/.local/share/nerdctl:/nerdctl:ro

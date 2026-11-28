@@ -38,3 +38,7 @@ containerd/plik/
 
 # Multica Postgres data and uploaded attachments.
 containerd/multica/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

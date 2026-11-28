@@ -18,6 +18,8 @@ pages:
     columns:
       - size: full
         widgets:
+          - $include: widgets/server-stats.yml
+
           - type: monitor
             title: Services
             cache: 1m
@@ -55,3 +57,4 @@ pages:
       - size: small
         widgets:
           - $include: widgets/claude-usage.yml
+          - $include: widgets/containers.yml
