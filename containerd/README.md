@@ -1,6 +1,6 @@
 # containerd / nerdctl
 
-The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica) — the only deployment mechanism since the old K3s/Helmfile stack was removed in 2026-10.
+The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance) — the only deployment mechanism since the old K3s/Helmfile stack was removed in 2026-10.
 
 ## Setup (Immich)
 
@@ -32,6 +32,21 @@ Temporary file and text sharing ([source](https://github.com/root-gg/plik)): ope
 - **Auth**: optional. Anonymous uploads work, but uploads made while logged in are listed under **My uploads** on any device, so there's no link to pass around. Uploads expire after 30 days by default.
 - **First login**: user `admin` is created on first start with a random password printed once in the logs: `nerdctl logs plik | grep -i password`. Log in and change it in the UI.
 - **Data**: `./plik` (under `DATA_ROOT`): `files/` holds the uploads and `plik.db` holds the metadata. Never commit it.
+
+## Glance
+
+Dashboard ([source](https://github.com/glanceapp/glance)) at `http://dash.internal`: one page with the status of every service in this stack and a Claude Code usage panel.
+
+- **Web**: `http://dash.internal` (Caddy → `glance:8080`). No host port. AdGuard needs a DNS rewrite `dash.internal`, same answer as `photos.internal`.
+- **Layout**: everything lives in `glance/`, a self-contained module. `glance/docker-compose.yml` defines `glance` and `claude-usage` and is pulled into the main compose file via `include`. Run compose commands from `containerd/` as usual, e.g. `nerdctl compose up -d glance claude-usage`.
+- **Config**: `glance/config/glance.yml` holds the page layout. Each widget that needs more than a few lines gets its own file under `glance/config/widgets/`, pulled in with `- $include: widgets/<name>.yml`. Glance pastes the file in place of the whole `- $include:` line, so a widget file must itself be a list item (start with `- type: ...`); check with `nerdctl run --rm -v $PWD/glance/config:/app/config:ro docker.io/glanceapp/glance:v0.8.8 --config /app/config/glance.yml config:validate`. `config/` is mounted read-only as a directory, and Glance reloads it and any included file on save, so no restart is needed. An invalid edit keeps the old config running; check `nerdctl logs glance`.
+- **Service checks**: the `monitor` widget checks each service by its compose name (`check-url`, e.g. `http://gitea:3000/api/healthz`), so it doesn't need `*.internal` to resolve inside the container. Clicking a tile opens the Caddy URL. Add a new service there when you add one to the stack.
+- **Claude usage**: `claude-usage` is a stdlib-Python HTTP server (`glance/claude-usage/server.py`, run on a stock `python:3.13-alpine`, no build) that reads the transcripts Claude Code writes to `~/.claude/projects` (mounted read-only) and serves `/usage` as JSON. The widget is `glance/config/widgets/claude-usage.yml`. The widget shows the current 5-hour window (ccusage's rule: it starts at the hour of the first message and lasts 5h), today, the last 7 days per day, and the top projects and models. Token counts only: it never reads `~/.claude/.credentials.json`, has no host port and sends nothing anywhere. It only sees sessions run as the user who runs compose on this host.
+- **Data**: none. Glance keeps no state.
+
+### Bumping the version
+
+`image: docker.io/glanceapp/glance:<version>` in `docker-compose.yml`, then `nerdctl compose up -d glance`. Check the release notes for widget/template changes.
 
 ## Multica
 

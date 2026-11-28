@@ -48,3 +48,8 @@ http://kanban.internal {
 		reverse_proxy multica-frontend:3000
 	}
 }
+
+# Glance dashboard (see glance/config/glance.yml). No host port is published.
+http://dash.internal {
+	reverse_proxy glance:8080
+}

@@ -1,0 +1,60 @@
+# Claude Code usage, from the claude-usage service next door
+# (../../claude-usage/server.py). Included from glance.yml.
+- type: custom-api
+  title: Claude usage
+  cache: 1m
+  url: http://claude-usage:8080/usage
+  template: |
+    {{ if .JSON.Bool "block.active" }}
+    <div class="size-h6 color-subdue">Current 5h window · resets {{ .JSON.String "block.end_local" }}</div>
+    <div class="flex justify-between items-center margin-top-5">
+      <span class="size-h2 color-highlight">{{ .JSON.Int "block.tokens" | formatApproxNumber }}</span>
+      <span class="size-h5">{{ .JSON.Int "block.minutes_left" }} min left</span>
+    </div>
+    <div class="progress-bar margin-top-5"><div class="progress-value" style="--percent: {{ .JSON.Int "block.elapsed_percent" }}"></div></div>
+    <div class="size-h6 margin-top-5">{{ .JSON.Int "block.messages" | formatNumber }} messages · {{ .JSON.Int "block.output" | formatApproxNumber }} output tokens</div>
+    {{ else }}
+    <div class="size-h6 color-subdue">No active 5h window</div>
+    {{ end }}
+
+    <ul class="list list-gap-10 margin-top-15">
+      <li class="flex justify-between">
+        <span>Today</span>
+        <span class="color-highlight">{{ .JSON.Int "today.tokens" | formatApproxNumber }} <span class="color-subdue">· {{ .JSON.Int "today.messages" }} msgs</span></span>
+      </li>
+      <li class="flex justify-between">
+        <span>Last 7 days</span>
+        <span class="color-highlight">{{ .JSON.Int "week.tokens" | formatApproxNumber }} <span class="color-subdue">· {{ .JSON.Int "week.messages" }} msgs</span></span>
+      </li>
+    </ul>
+
+    <div class="size-h6 color-subdue margin-top-15">Daily tokens</div>
+    <ul class="list list-gap-4 margin-top-5">
+      {{ range .JSON.Array "daily" }}
+      <li class="flex items-center gap-10">
+        <span class="size-h6" style="width: 3ch">{{ .String "label" }}</span>
+        <div class="progress-bar grow"><div class="progress-value" style="--percent: {{ .Int "percent" }}"></div></div>
+        <span class="size-h6 text-right" style="width: 6ch">{{ .Int "tokens" | formatApproxNumber }}</span>
+      </li>
+      {{ end }}
+    </ul>
+
+    <div class="size-h6 color-subdue margin-top-15">Top projects (7d)</div>
+    <ul class="list list-gap-4 margin-top-5">
+      {{ range .JSON.Array "projects" }}
+      <li class="flex justify-between">
+        <span class="text-truncate">{{ .String "name" }}</span>
+        <span>{{ .Int "tokens" | formatApproxNumber }}</span>
+      </li>
+      {{ end }}
+    </ul>
+
+    <div class="size-h6 color-subdue margin-top-15">Models (7d)</div>
+    <ul class="list list-gap-4 margin-top-5">
+      {{ range .JSON.Array "models" }}
+      <li class="flex justify-between">
+        <span class="text-truncate">{{ trimPrefix "claude-" (.String "name") }}</span>
+        <span>{{ .Int "tokens" | formatApproxNumber }}</span>
+      </li>
+      {{ end }}
+    </ul>

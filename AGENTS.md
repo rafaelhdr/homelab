@@ -3,7 +3,7 @@
 ## Project
 
 Containerd/nerdctl Compose stack for the homelab — Immich, Gitea, Caddy, AdGuard,
-Jellyfin, Hermes, Plik, Multica, all defined in `containerd/docker-compose.yml` (see
+Jellyfin, Hermes, Plik, Multica, Glance, all defined in `containerd/docker-compose.yml` (see
 `containerd/README.md` for per-service notes). Host-level config (systemd units)
 is applied with Ansible via `just deploy` (`ansible/playbook.yml`).
 
@@ -39,10 +39,14 @@ Immich's own scheduled DB backup (Administration → Settings → Backup in the 
 
 ```
 ├── containerd/
-│   ├── docker-compose.yml      # The whole stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica)
+│   ├── docker-compose.yml      # The whole stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance)
 │   ├── Caddyfile
 │   ├── README.md               # Per-service notes (data layout, gotchas)
-│   └── hermes/                 # Hermes personas + .example config seeds
+│   ├── hermes/                 # Hermes personas + .example config seeds
+│   └── glance/                 # Glance module, `include`d by the main compose file
+│       ├── docker-compose.yml  #   glance + claude-usage services
+│       ├── config/             #   glance.yml + widgets/ (one file per widget)
+│       └── claude-usage/       #   Stdlib-Python API behind the Claude usage widget
 ├── ansible/                    # Kopia Immich backup timer (systemd), via `just deploy`
 ├── restore-drill/              # Scripts for the throwaway Immich restore-drill instance
 ├── .claude/skills/restore-drill/  # The restore-drill skill itself

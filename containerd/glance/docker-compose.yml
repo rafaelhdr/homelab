@@ -1,0 +1,40 @@
+# Glance module — included from ../docker-compose.yml.
+# Paths here resolve relative to this folder.
+services:
+
+  #
+  # Glance
+  # Dashboard at http://dash.internal: status of every service in this stack
+  # plus Claude Code token usage (from claude-usage below). Config lives in
+  # config/ (glance.yml + widgets/) and is reloaded on save.
+  # Source: https://github.com/glanceapp/glance
+  #
+  # No host port: reachable only through Caddy.
+  #
+  glance:
+    container_name: glance
+    image: docker.io/glanceapp/glance:v0.8.8
+    restart: unless-stopped
+    volumes:
+      - ./config:/app/config:ro
+      - /etc/localtime:/etc/localtime:ro
+
+  #
+  # Claude usage
+  # Backend for the Claude usage widget (config/widgets/claude-usage.yml): a
+  # stdlib-Python JSON API over the transcripts Claude Code writes to
+  # ~/.claude/projects (mounted read-only). Token counts only — no
+  # credentials, nothing sent anywhere. Source: ./claude-usage/server.py
+  #
+  # No host port: only Glance talks to it, over the compose network.
+  #
+  claude-usage:
+    container_name: claude_usage
+    image: docker.io/library/python:3.13-alpine
+    restart: unless-stopped
+    command: ["python", "-u", "/app/server.py"]
+    volumes:
+      - ./claude-usage:/app:ro
+      - ${HOME}/.claude/projects:/claude/projects:ro
+      # Day boundaries and the 5h-window reset time use the host timezone.
+      - /etc/localtime:/etc/localtime:ro

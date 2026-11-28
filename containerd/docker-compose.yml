@@ -1,6 +1,10 @@
 
 name: homelab
 
+# Self-contained modules: each owns its compose file next to its config.
+include:
+  - glance/docker-compose.yml
+
 services:
 
   #
