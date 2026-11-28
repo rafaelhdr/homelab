@@ -255,7 +255,7 @@ services:
   #
   hermes:
     container_name: hermes
-    image: docker.io/nousresearch/hermes-agent:v0.21.6
+    image: docker.io/nousresearch/hermes-agent:v0.23.5
     restart: always
     environment:
       # Pins the container-side UID so rootless containerd maps it onto host
