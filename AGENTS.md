@@ -5,7 +5,8 @@
 Containerd/nerdctl Compose stack for the homelab — Immich, Gitea, Caddy, AdGuard,
 Jellyfin, Hermes, Plik, Multica, Glance, all defined in `containerd/docker-compose.yml` (see
 `containerd/README.md` for per-service notes). Host-level config (systemd units)
-is applied with Ansible via `just deploy` (`ansible/playbook.yml`).
+is applied with Ansible via `just deploy` (`ansible/playbook.yml`), which also
+installs Hermes' dependency extras (`matrix`, `voice`) into the running container.
 
 This repo used to be a single-node K3s/Helmfile homelab on host `khadas`
 (`10.250.163.241`). The K3s stack, the Helmfile releases (`k8s/`, `values/`,
@@ -61,7 +62,7 @@ If a live SQLite file comes back corrupt (it was copied mid-write), use its twin
 │       ├── config/             #   glance.yml + widgets/ (one file per widget)
 │       ├── claude-usage/       #   Stdlib-Python API behind the Claude usage widget
 │       └── container-stats/    #   Stdlib-Python API behind the Containers widget
-├── ansible/                    # Kopia homelab backup (script + systemd timer), via `just deploy`
+├── ansible/                    # Kopia backup (script + timer) + Hermes extras, via `just deploy`
 ├── restore-drill/              # Scripts for the throwaway Immich restore-drill instance
 ├── .claude/skills/restore-drill/  # The restore-drill skill itself
 └── justfile                    # `just deploy` — runs ansible/playbook.yml against $HOST

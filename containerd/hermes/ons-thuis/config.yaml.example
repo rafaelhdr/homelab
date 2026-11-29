@@ -61,6 +61,18 @@ plugins:
       settings:
         extra_usage: notify
 
+# Voice messages in: local speech-to-text with faster-whisper, nothing leaves
+# the box. Needs the `voice` extra installed once — ../README.md#voice.
+# Language stays blank (auto-detect) on purpose: the household speaks Dutch,
+# English and Portuguese (see SOUL.md), and forcing `nl` would mangle the
+# other two. `small` is the floor for that — `base` is weaker off English.
+stt:
+  enabled: true
+  provider: local
+  language: ""
+  local:
+    model: small
+
 # Deliberately no `gateway.multiplex_profiles` here: that flag belongs to the
 # default profile, which is the multiplexing host. A named profile setting it
 # would be ignored or rewritten.

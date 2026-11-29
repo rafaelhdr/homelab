@@ -1,5 +1,5 @@
 ---
-- name: Deploy Kopia homelab backup
+- name: Deploy Kopia homelab backup and Hermes dependencies
   hosts: all
   become: true
 
@@ -10,6 +10,12 @@
     # The live checkout the stack runs from; its gitignored .env is copied into the backup.
     compose_dir: /home/rafaelhdr/homelab/homelab-public/containerd
     backup_uid: "{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+    # Hermes dependency extras that must exist in hermes-data/installs/. That dir is
+    # excluded from backups (kopiaignore.j2) and Hermes does not reinstall these on
+    # its own, so a restore or a fresh data dir loses them until this play runs.
+    #   matrix: the Matrix platform adapter (mautrix[encryption])
+    #   voice:  faster-whisper, for local transcription of voice messages (stt: in config.yaml)
+    hermes_pm_extras: [matrix, voice]
 
   pre_tasks:
     - name: Look up the backup user's uid
@@ -75,6 +81,39 @@
         daemon_reload: true
         enabled: true
         state: started
+
+    # Rootless nerdctl: runs as the compose user, against that user's containerd.
+    # Idempotent — installs only what `hermes pm status` doesn't already record,
+    # and restarts hermes only then (the gateway picks a new dependency environment
+    # at boot). Skipped, not failed, when the hermes container isn't running yet.
+    - name: Ensure Hermes dependency extras ({{ hermes_pm_extras | join(', ') }})
+      become: true
+      become_user: "{{ ansible_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ backup_uid }}"
+        PATH: "/usr/local/bin:/usr/bin:/bin"
+      ansible.builtin.shell: |
+        set -eu
+        if [ "$(nerdctl inspect -f '{{ '{{' }}.State.Running{{ '}}' }}' hermes 2>/dev/null)" != "true" ]; then
+          echo "SKIPPED: hermes container not running"; exit 0
+        fi
+        H="nerdctl exec -u hermes -e HOME=/opt/data hermes"
+        changed=0
+        # `pm install --extra` refuses with "pnpm: not installed or outdated" until
+        # pnpm is in /opt/data/tools (also excluded from backups).
+        if ! $H hermes pm env 2>/dev/null | grep -q pnpm; then
+          $H hermes pm install pnpm; changed=1
+        fi
+        have=$($H hermes pm status 2>/dev/null \
+          | python3 -c 'import sys,json; print(" ".join(json.load(sys.stdin).get("feature_list") or []))' || true)
+        for extra in {{ hermes_pm_extras | join(' ') }}; do
+          case " $have " in *" $extra "*) ;; *) $H hermes pm install --extra "$extra"; changed=1 ;; esac
+        done
+        if [ "$changed" = 1 ]; then nerdctl restart hermes >/dev/null; echo CHANGED; fi
+      args:
+        executable: /bin/sh
+      register: hermes_extras
+      changed_when: "'CHANGED' in hermes_extras.stdout"
 
   handlers:
     # systemd doesn't pick up an OnCalendar change on an already-running timer from

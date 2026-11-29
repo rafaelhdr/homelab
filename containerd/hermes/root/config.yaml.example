@@ -64,6 +64,17 @@ plugins:
       settings:
         extra_usage: notify
 
+# Voice messages in: local speech-to-text with faster-whisper, nothing leaves
+# the box. Needs the `voice` extra installed once — ../README.md#voice.
+# `small` is the best fit for 4 cores (a few seconds of speech takes ~10s);
+# `base` is faster but weaker on non-English. Blank language = auto-detect.
+stt:
+  enabled: true
+  provider: local
+  language: ""
+  local:
+    model: small
+
 # Deliberately no `gateway.multiplex_profiles` here: that flag belongs to the
 # default profile, which is the multiplexing host. A named profile setting it
 # would be ignored or rewritten.

@@ -183,15 +183,11 @@ gets long.
 > `libolm`, so the imports work — but Hermes gates the platform on its own
 > `pm` extras table, and without that resolved the gateway logs
 > `Platform 'Matrix' requirements not met (pip install 'mautrix[encryption]')`
-> and builds no adapter. Run this once after the first start:
->
-> ```bash
-> nerdctl exec hermes hermes pm install
-> nerdctl compose restart hermes
-> ```
->
-> It installs into `/opt/data/installs/…`, so it survives container recreation
-> — but re-run it after a **data** wipe, not after an image bump.
+> and builds no adapter. Once the container is up, run `just deploy` from the
+> repo root: the playbook installs the `matrix` extra (and `voice`, see
+> [Voice](#voice)) into `/opt/data/installs/…` and restarts hermes. It is
+> idempotent, so run it again after a **data** wipe or a restore —
+> `installs/` is excluded from backups. An image bump doesn't need it.
 
 > **New devices cannot read old history.** With `MATRIX_RECOVERY_KEY` set, the
 > bot self-signs its device on every startup, so clients will share *new*
@@ -320,6 +316,51 @@ the plan limit the bots keep answering and log a warning. Don't use `stop` or
 token cannot do that lookup, and so every request gets refused. To never pay
 for overage, disable extra usage in the Claude account settings.
 
+## Voice
+
+Both agents transcribe Matrix voice messages locally with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper): Element's voice
+note is downloaded, turned into text on this box and handed to the agent as if
+typed. No plugin and no API key — it is built into Hermes. Replies stay text
+(no `tts:` is configured). On the 4-core host a few seconds of speech takes
+about 10 s to transcribe.
+
+### 1. Install the `voice` extra — `just deploy`
+
+`ansible/playbook.yml` ("Ensure Hermes dependency extras") installs it, together
+with `matrix`, into the running container and restarts hermes — only when one
+is missing, so re-running is a no-op. Run `just deploy` after the first
+`compose up`, and again after a data wipe or a restore: `installs/` and
+`tools/` are excluded from backups, and Hermes does **not** reinstall
+faster-whisper on its own (with no backend installed, the STT resolver reports
+`none` before its lazy-install path is ever reached).
+
+What it runs, if you need to do it by hand:
+
+```bash
+nerdctl exec -u hermes -e HOME=/opt/data hermes hermes pm install pnpm
+nerdctl exec -u hermes -e HOME=/opt/data hermes hermes pm install --extra voice
+nerdctl restart hermes
+```
+
+`pnpm` comes first because on this image `pm install --extra …` refuses with
+`tools not on PATH before venv sync: pnpm: not installed or outdated` until it
+is in `/opt/data/tools`. The extra builds a new dependency environment
+alongside the old one (existing extras are kept); the restart is what makes the
+gateway pick it up. Image bumps re-resolve recorded extras at boot, so they
+need nothing.
+
+### 2. Enable it in the profile
+
+The `stt:` block in each agent's `config.yaml.example` — copy it
+into `profiles/<agent>/config.yaml` (that file is seeded, not mounted), then
+`nerdctl restart hermes`. Language is left to auto-detect in both:
+`ons-thuis` hears Dutch, English and Portuguese, and pinning `nl` would mangle
+the other two. The first voice message downloads the `small` whisper
+model (about 0.5 GB), so it is slow once.
+
+To turn it off again, set `stt.enabled: false` in that profile's config.
+
 ## Upgrading
 
 `image: docker.io/nousresearch/hermes-agent:<tag>` in
@@ -338,8 +379,6 @@ and re-apply any deltas you care about.
   `root/AGENTS.md`'s token-renewal procedure is dormant. Add `gh` to the image
   and `GITHUB_APP_ID` + `github_app.pem` to `profiles/root/` to bring it back,
   then flip the job on.
-- **Voice.** Hermes can transcribe Matrix voice messages and reply by voice
-  (`stt:` / `tts:` / `voice:` in `config.yaml`); neither profile enables it yet.
 
 ## Dashboard
 
