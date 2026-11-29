@@ -1,33 +1,77 @@
 ---
-- name: Deploy Kopia Immich backup timer
+- name: Deploy Kopia homelab backup
   hosts: all
   become: true
 
   vars:
-    immich_library_path: /home/rafaelhdr/homelab/library
+    # Must match DATA_ROOT in containerd/.env on the server.
+    data_root: /home/rafaelhdr/homelab-data
+    immich_library_path: "{{ data_root }}/library"
+    # The live checkout the stack runs from; its gitignored .env is copied into the backup.
+    compose_dir: /home/rafaelhdr/homelab/homelab-public/containerd
+    backup_uid: "{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+
+  pre_tasks:
+    - name: Look up the backup user's uid
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ansible_user }}"
 
   tasks:
-    - name: Install kopia-immich-backup.service
-      ansible.builtin.template:
-        src: templates/kopia-immich-backup.service.j2
-        dest: /etc/systemd/system/kopia-immich-backup.service
-        owner: root
-        group: root
-        mode: "0644"
-      notify: Restart kopia-immich-backup timer
-
-    - name: Install kopia-immich-backup.timer
-      ansible.builtin.template:
-        src: templates/kopia-immich-backup.timer.j2
-        dest: /etc/systemd/system/kopia-immich-backup.timer
-        owner: root
-        group: root
-        mode: "0644"
-      notify: Restart kopia-immich-backup timer
-
-    - name: Enable and start kopia-immich-backup.timer
+    # Replaced by kopia-homelab-backup, which snapshots the same library path (so its
+    # snapshot history carries on) plus the rest of DATA_ROOT.
+    - name: Stop and disable the old kopia-immich-backup.timer
       ansible.builtin.systemd:
         name: kopia-immich-backup.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the old kopia-immich-backup units
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}"
+        state: absent
+      loop:
+        - kopia-immich-backup.service
+        - kopia-immich-backup.timer
+
+    - name: Install the homelab-backup script
+      ansible.builtin.template:
+        src: templates/homelab-backup.sh.j2
+        dest: /usr/local/bin/homelab-backup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the DATA_ROOT .kopiaignore
+      ansible.builtin.template:
+        src: templates/kopiaignore.j2
+        dest: "{{ data_root }}/.kopiaignore"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0644"
+
+    - name: Install kopia-homelab-backup.service
+      ansible.builtin.template:
+        src: templates/kopia-homelab-backup.service.j2
+        dest: /etc/systemd/system/kopia-homelab-backup.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart kopia-homelab-backup timer
+
+    - name: Install kopia-homelab-backup.timer
+      ansible.builtin.template:
+        src: templates/kopia-homelab-backup.timer.j2
+        dest: /etc/systemd/system/kopia-homelab-backup.timer
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart kopia-homelab-backup timer
+
+    - name: Enable and start kopia-homelab-backup.timer
+      ansible.builtin.systemd:
+        name: kopia-homelab-backup.timer
         daemon_reload: true
         enabled: true
         state: started
@@ -36,8 +80,8 @@
     # systemd doesn't pick up an OnCalendar change on an already-running timer from
     # daemon-reload alone — the running instance keeps the schedule it started with
     # until restarted. Only fires when the service/timer file content actually changed.
-    - name: Restart kopia-immich-backup timer
+    - name: Restart kopia-homelab-backup timer
       ansible.builtin.systemd:
-        name: kopia-immich-backup.timer
+        name: kopia-homelab-backup.timer
         daemon_reload: true
         state: restarted

@@ -25,7 +25,7 @@ cd containerd
 nerdctl compose up -d
 ```
 
-Host-level config (e.g. the Kopia Immich backup timer) is managed with Ansible, run via `just`:
+Host-level config (e.g. the Kopia backup timer — see `AGENTS.md` → "Backups") is managed with Ansible, run via `just`:
 
 ```bash
 cp .env.example .env  # set HOST and ANSIBLE_USER
@@ -43,8 +43,7 @@ just deploy
 
 ## Restore drills
 
-Immich's library is backed up to Backblaze B2 via kopia (see `AGENTS.md` → "Backups
-(Immich)" for how the DB dump rides along in the snapshot). To verify the backup is
+Immich's library is backed up to Backblaze B2 via kopia (see `AGENTS.md` → "Backups" for how the DB dump rides along in the snapshot). To verify the backup is
 actually recoverable, run the `restore-drill` skill (`.claude/skills/restore-drill/`,
 project-scoped to this repo) — it restores the latest snapshot and brings up a
 disposable Immich instance against it at `http://localhost:2284`. See

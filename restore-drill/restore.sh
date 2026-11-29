@@ -13,7 +13,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 CONFIG_FILE=./.kopia/repository.config
-SOURCE_PATH=/home/rafaelhdr/homelab/library
+SOURCE_PATH=/home/rafaelhdr/homelab-data/library
 MAX_ATTEMPTS=15
 RETRY_DELAY=15
 

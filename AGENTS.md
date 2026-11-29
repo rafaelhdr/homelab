@@ -23,15 +23,28 @@ cluster (Radarr, Prowlarr, Homepage) live in the *private* repo's `FUTURE.md`.
   compose spec — `restore-drill/setup.sh` generates its copy from it; never
   hand-duplicate.
 
-## Backups (Immich)
+## Backups
 
-Kopia snapshots `/home/rafaelhdr/homelab/library` (Immich's `UPLOAD_LOCATION`) every 4h via a systemd timer/service pair templated by Ansible (`ansible/templates/kopia-immich-backup.{service,timer}.j2`, applied via `just deploy`). Only the library folder is snapshotted — Postgres isn't backed up directly by kopia.
+One systemd timer/service pair, `kopia-homelab-backup`, runs `/usr/local/bin/homelab-backup` every 4h at `:15` (`OnCalendar=*-*-* 0/4:15:00`). The script, units and `DATA_ROOT/.kopiaignore` are templated by Ansible (`ansible/templates/`, applied via `just deploy`); paths come from `data_root` / `compose_dir` in `ansible/playbook.yml`, which must match `DATA_ROOT` in `containerd/.env`. Everything goes to the same kopia repository on Backblaze B2.
 
-Immich's own scheduled DB backup (Administration → Settings → Backup in the UI, not stored in git) writes `pg_dump` output into `library/backups/`, which rides along inside the same kopia snapshot since it's just another file under the snapshotted path — that's how the Postgres state actually gets backed up, not via kopia talking to the DB.
+Each run:
 
-**Cadence is intentionally offset, not identical.** Immich's DB backup cron is `0 */4 * * *` — the same 4h grid as kopia. Kopia's timer runs 15 minutes later (`OnCalendar=*-*-* 0/4:15:00`) so it reliably picks up the dump that was *just* written instead of racing it: firing both at `:00` risks kopia grabbing yesterday's dump file and not catching the fresh one until the next cycle, four hours later.
+1. **Dumps** into `DATA_ROOT/backups/` (mode 0700): `multica.sql.gz` (`pg_dump` of `multica_postgres`), `sqlite/<relative path>` (an online `.backup` copy of every SQLite DB under `DATA_ROOT` — Gitea, Hermes incl. the Matrix E2EE `crypto.db`, Plik, Jellyfin), and `containerd.env` (the gitignored compose secrets).
+2. **Snapshots two kopia sources:** `DATA_ROOT/library` (Immich, its own snapshot history — restore-drill depends on it) and `DATA_ROOT` itself, filtered by `.kopiaignore`. Anything new under `DATA_ROOT` is backed up by default; `.kopiaignore` lists what isn't: `library/` (own source), the live Postgres dirs `postgres/` and `multica/postgres/` (unsafe to copy while running — covered by the dumps), `adguard/work/` (query log), Hermes caches/installs/tools/logs, Jellyfin cache/metadata/extracted subtitles, and `*-backup-*` upgrade copies. `~/media` is deliberately not backed up. `DATA_ROOT` minus all that is ~100 MB.
 
-**After editing the timer/service templates**, `just deploy` alone is sufficient — `daemon-reload` doesn't restart an already-running timer with the old `OnCalendar` baked in, so the playbook notifies a handler (`Restart kopia-immich-backup timer`) whenever the template content actually changes, restarting it automatically. No manual `systemctl restart` needed after a normal deploy.
+**Container-owned files.** Rootless containerd maps container uids onto subuids (e.g. `hermes-data/` is 100999, mode 0700), which the host user can't read. The script runs the SQLite copies and the `DATA_ROOT` snapshot inside the rootlesskit user namespace (`nsenter -U -m -t $(cat $XDG_RUNTIME_DIR/containerd-rootless/child_pid)` — what `nerdctl unshare` does; this nerdctl build lacks it). There we are root, so everything is readable, and what kopia writes still lands as our user. The library is snapshotted outside the namespace so its recorded ownership stays as before. **Restore `DATA_ROOT` paths inside the namespace too** to get the original ownership back, e.g.:
+
+```bash
+P=$(cat $XDG_RUNTIME_DIR/containerd-rootless/child_pid)
+nsenter -U --preserve-credentials -m -t "$P" kopia snapshot restore <snapshot-id>/hermes-data ./hermes-data
+gunzip -c backups/multica.sql.gz | nerdctl exec -i multica_postgres psql -U multica -d multica
+```
+
+If a live SQLite file comes back corrupt (it was copied mid-write), use its twin under `backups/sqlite/`.
+
+**Immich's DB** isn't dumped by the script: Immich's own scheduled DB backup (Administration → Settings → Backup in the UI, not stored in git) writes `pg_dump` output into `library/backups/` **daily at 02:00**, which rides along in the library snapshot. The 04:15 run is the first to carry each new dump, so the Immich DB in the newest snapshot can be up to a day old.
+
+**After editing the templates**, `just deploy` alone is sufficient — `daemon-reload` doesn't restart an already-running timer with the old `OnCalendar` baked in, so the playbook notifies a handler (`Restart kopia-homelab-backup timer`) whenever the unit content actually changes. The playbook also removes the old `kopia-immich-backup` units. A failed dump or snapshot makes the service exit non-zero (`systemctl status kopia-homelab-backup`), but the remaining steps still run.
 
 **Restore drills**: `restore-drill/` is a throwaway Immich instance for testing recovery locally, driven by the project-scoped `restore-drill` skill (`.claude/skills/restore-drill/`) plus two checked-in scripts. `setup.sh` generates `docker-compose.yml` from `containerd/docker-compose.yml` (the single source of truth for the compose spec — never hand-duplicated) and a throwaway `.env` with a fresh DB password; `restore.sh` connects to the already-authenticated kopia repository and restores the latest snapshot into `restore-drill/library`. B2 credentials (bucket, key ID, application key) live in `restore-drill/keys.txt` (gitignored, template at `keys.txt.example`) — deliberately separate from the compose `.env`, and the repository *password* itself is never stored anywhere, only supplied interactively when connecting kopia. The skill restores the snapshot, brings the stack up, then leaves the DB half to Immich's own "Restore Your Library" wizard, which replays the newest `library/backups/immich-db-backup-*.sql.gz` against the fresh Postgres container. `restore-drill/keys.txt`, `docker-compose.yml`, `.env`, `library/`, `postgres/`, and `.kopia/` are all gitignored — credentials, generated config, and restored data never get committed.
 
@@ -48,7 +61,7 @@ Immich's own scheduled DB backup (Administration → Settings → Backup in the 
 │       ├── config/             #   glance.yml + widgets/ (one file per widget)
 │       ├── claude-usage/       #   Stdlib-Python API behind the Claude usage widget
 │       └── container-stats/    #   Stdlib-Python API behind the Containers widget
-├── ansible/                    # Kopia Immich backup timer (systemd), via `just deploy`
+├── ansible/                    # Kopia homelab backup (script + systemd timer), via `just deploy`
 ├── restore-drill/              # Scripts for the throwaway Immich restore-drill instance
 ├── .claude/skills/restore-drill/  # The restore-drill skill itself
 └── justfile                    # `just deploy` — runs ansible/playbook.yml against $HOST
