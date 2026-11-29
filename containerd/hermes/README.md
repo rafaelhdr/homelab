@@ -17,7 +17,8 @@ not have to hold an agent, so this one is deliberately empty: no Matrix bot, no
 persona, no household data. Both real agents are named profiles beside each
 other.
 
-Both speak Xiaomi MiMo (`mimo-v2-flash`). The gateway **multiplexes**
+Both think with Claude (`sonnet`) on the Claude Pro/Max subscription, through
+the official `claude` CLI — see [Claude](#claude). The gateway **multiplexes**
 (`gateway.multiplex_profiles` on the host), so one process serves every
 profile. See
 [Multi-profile gateways](https://hermes-agent.nousresearch.com/docs/user-guide/multi-profile-gateways).
@@ -144,7 +145,8 @@ Then fill in, per profile:
 
 | Variable | Value |
 |---|---|
-| `XIAOMI_API_KEY` | your MiMo key — **repeated in both** agent `.env` files (profiles share no secrets) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | from `claude setup-token` — **repeated in both** agent `.env` files (profiles share no secrets). See [Claude](#claude) |
+| `XIAOMI_API_KEY` / `XIAOMI_BASE_URL` | the MiMo token-plan key and endpoint — the alternative provider, also repeated in both |
 | `MATRIX_USER_ID` | the bot's MXID on `matrix.org` |
 | `MATRIX_ALLOWED_USERS` | who may talk to it, comma-separated |
 | `MATRIX_ACCESS_TOKEN` / `MATRIX_DEVICE_ID` | **one device per profile** — see below |
@@ -153,15 +155,11 @@ Then fill in, per profile:
 
 Room ids: Element → room settings → Advanced → *Internal room ID*.
 
-> **Xiaomi issues two kinds of key and they do not interoperate.** `sk-…` is
-> pay-as-you-go on `api.xiaomimimo.com` (Hermes' default) and returns `402
-> Insufficient account balance` unless topped up. `tp-…` is the flat token
-> plan and is *only* accepted by `token-plan-sgp.xiaomimimo.com` — the same
-> key gets `401 Invalid API Key` from the default endpoint. This deployment
-> uses the token plan, so `XIAOMI_BASE_URL` in the `.env` is required, and
-> `model.default` must be a name that plan actually serves (`mimo-v2.6-flash`,
-> `mimo-v2.6-pro` — note `mimo-v2-flash` does not exist on either endpoint).
-> Both are set in the `.example` files.
+> **Xiaomi MiMo stays configured as the alternative.** Fill in `XIAOMI_API_KEY`
+> / `XIAOMI_BASE_URL` too (the `.env.example` files explain the `sk-…` vs
+> `tp-…` key trap), and switch a profile by swapping its `model:` lines for the
+> commented `xiaomi` pair in `config.yaml`. Note the MiMo
+> token plan's terms only allow coding tools, which the household bot is not.
 
 ### 3. Mint one Matrix device per profile
 
@@ -238,6 +236,90 @@ nerdctl logs -f hermes
 Look for the gateway claiming both Matrix devices and serving both profiles. Then
 message the bot in its room and open `http://hermes.internal`.
 
+## Claude
+
+Both profiles run on the Claude Pro/Max subscription through
+[`claude-subscription-directsdk`](https://github.com/NousResearch/hermes-official-plugins/tree/main/claude-subscription-directsdk),
+NousResearch's official provider plugin. It drives the **unmodified `claude`
+CLI** for every turn; Hermes keeps its own tools, approvals and memory.
+
+That is the route Anthropic permits for a subscription: its
+[legal page](https://code.claude.com/docs/en/legal-and-compliance) does not
+"prevent an end user from signing in to the unmodified Claude Code binary with
+their own Claude subscription". Handing the subscription token straight to
+Hermes' built-in `anthropic` provider is **not** — those requests are billed as
+extra usage. Limits assume "ordinary, individual usage", so this fits one
+person using both bots; for a bot several people talk to, use an API key.
+
+Everything below lives in `/opt/data`, so it survives container recreation and
+image upgrades. Re-run it only after a data wipe.
+
+### 1. Install the CLI into the shared volume
+
+```bash
+nerdctl exec -u hermes -e HOME=/opt/data hermes sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+nerdctl exec -u hermes hermes claude --version
+```
+
+`/opt/data/.local/bin` is already on the image's `PATH`. `HOME=/opt/data` is
+required: the installer writes absolute symlinks under `$HOME/.local`.
+
+### 2. Point every profile's home at it
+
+Inside a container Hermes runs each profile's commands with
+`HOME=/opt/data/profiles/<profile>/home`. Linking that home's `.local` back to
+the shared install keeps one copy, and keeps `claude update` (and the CLI's own
+auto-updater) writing to it instead of a stray per-profile copy:
+
+```bash
+nerdctl exec -u hermes hermes sh -c '
+  for d in /opt/data/profiles/*/; do
+    P=${d}home
+    mkdir -p $P/.local/share
+    ln -sfn /opt/data/.local/bin           $P/.local/bin
+    ln -sfn /opt/data/.local/share/claude  $P/.local/share/claude
+  done
+'
+```
+
+### 3. Install the provider plugin per profile
+
+A plugin in the host's `/opt/data/plugins` is **not** visible to the named
+profiles, so install it into each one:
+
+```bash
+nerdctl exec -u hermes -e HOME=/opt/data hermes sh -c '
+  for p in root ons-thuis; do
+    HERMES_HOME=/opt/data/profiles/$p hermes plugins install claude-subscription-directsdk
+  done
+'
+```
+
+### 4. Log in
+
+On any machine with a browser and Claude Code: `claude setup-token`. Put the
+printed `sk-ant-oat01-…` into **both** agent `.env` files as
+`CLAUDE_CODE_OAUTH_TOKEN=` (the plugin passes each profile its own token), then
+`nerdctl restart hermes`. `nerdctl restart` rather than `compose restart`
+avoids re-interpolating every other service's `.env` variables.
+
+### 5. Check
+
+`root` is a reserved name for `hermes -p`, so select a profile with
+`HERMES_HOME` instead:
+
+```bash
+nerdctl exec -u hermes -w /opt/data/profiles/root hermes sh -c \
+  'HOME=/opt/data HERMES_HOME=/opt/data/profiles/root hermes -z "Reply with exactly: pong"'
+```
+
+Then message each bot on Matrix. Turns count against the plan's session and
+weekly limits. Both `config.yaml.example` files set `extra_usage: notify`: past
+the plan limit the bots keep answering and log a warning. Don't use `stop` or
+`ask` with a `setup-token` login. Those modes look up plan usage first, the
+token cannot do that lookup, and so every request gets refused. To never pay
+for overage, disable extra usage in the Claude account settings.
+
 ## Upgrading
 
 `image: docker.io/nousresearch/hermes-agent:<tag>` in
@@ -256,8 +338,8 @@ and re-apply any deltas you care about.
   `root/AGENTS.md`'s token-renewal procedure is dormant. Add `gh` to the image
   and `GITHUB_APP_ID` + `github_app.pem` to `profiles/root/` to bring it back,
   then flip the job on.
-- **Any model other than Xiaomi MiMo.** `XIAOMI_BASE_URL` is deliberately
-  unset — Hermes uses Xiaomi's own endpoint.
+- **Voice.** Hermes can transcribe Matrix voice messages and reply by voice
+  (`stt:` / `tts:` / `voice:` in `config.yaml`); neither profile enables it yet.
 
 ## Dashboard
 

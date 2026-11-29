@@ -12,8 +12,17 @@
 _config_version: 50
 
 model:
-  default: mimo-v2.6-flash
-  provider: xiaomi
+  # Claude, on the Claude Pro/Max subscription. The provider is the official
+  # NousResearch plugin `claude-subscription-directsdk`: every turn runs the
+  # unmodified `claude` CLI, logged in with CLAUDE_CODE_OAUTH_TOKEN from this
+  # profile's .env. Install the CLI and the plugin first: ../README.md#claude.
+  # `sonnet` is the CLI's alias for the current Sonnet; `haiku` / `opus` also work.
+  default: sonnet
+  provider: claude-subscription-directsdk-experimental
+  # Xiaomi MiMo stays configured (XIAOMI_* in .env) so you can switch back:
+  # swap the two lines above for these, then `nerdctl restart hermes`.
+  #   default: mimo-v2.6-flash
+  #   provider: xiaomi
 
 terminal:
   backend: local
@@ -43,6 +52,17 @@ mcp_servers:
     headers:
       Authorization: "Bearer ${HOMELAB_MCP_TOKEN}"
     timeout: 60
+
+# Plugin settings for the Claude provider. `notify` logs one warning per limit
+# window once the account starts drawing paid extra usage. `stop` / `ask`
+# would refuse instead, but they need Claude Code's usage lookup, which a
+# `claude setup-token` login cannot do: every request is then refused. For a
+# hard stop, turn extra usage off in the Claude account settings instead.
+plugins:
+  entries:
+    claude-subscription-directsdk-experimental:
+      settings:
+        extra_usage: notify
 
 # Deliberately no `gateway.multiplex_profiles` here: that flag belongs to the
 # default profile, which is the multiplexing host. A named profile setting it
