@@ -5,7 +5,14 @@
   cache: 1m
   url: http://claude-usage:8080/usage
   template: |
-    {{ if .JSON.Bool "block.active" }}
+    {{ if .JSON.Bool "session.available" }}
+    <div class="flex justify-between items-baseline">
+      <span>Current session</span>
+      <span class="color-highlight">{{ .JSON.Int "session.percent" }}% used</span>
+    </div>
+    <div class="progress-bar margin-top-5"><div class="progress-value" style="--percent: {{ .JSON.Int "session.percent" }}"></div></div>
+    <div class="size-h6 color-subdue margin-top-5">Resets {{ .JSON.String "session.resets_local" }} ({{ .JSON.String "session.time_left" }}) · {{ .JSON.Int "session.tokens" | formatApproxNumber }} tokens · {{ .JSON.Int "session.messages" | formatNumber }} msgs</div>
+    {{ else if .JSON.Bool "block.active" }}
     <div class="size-h6 color-subdue">Current 5h window · resets {{ .JSON.String "block.end_local" }}</div>
     <div class="flex justify-between items-center margin-top-5">
       <span class="size-h2 color-highlight">{{ .JSON.Int "block.tokens" | formatApproxNumber }}</span>
@@ -15,6 +22,18 @@
     <div class="size-h6 margin-top-5">{{ .JSON.Int "block.messages" | formatNumber }} messages · {{ .JSON.Int "block.output" | formatApproxNumber }} output tokens</div>
     {{ else }}
     <div class="size-h6 color-subdue">No active 5h window</div>
+    {{ end }}
+
+    {{ if .JSON.Bool "weekly.available" }}
+    <div class="flex justify-between items-baseline margin-top-15">
+      <span>This week</span>
+      <span class="color-highlight">{{ .JSON.Int "weekly.percent" }}% used</span>
+    </div>
+    <div class="progress-bar margin-top-5"><div class="progress-value" style="--percent: {{ .JSON.Int "weekly.percent" }}"></div></div>
+    <div class="size-h6 color-subdue margin-top-5">Resets {{ .JSON.String "weekly.resets_local" }} ({{ .JSON.String "weekly.time_left" }}) · {{ .JSON.Int "weekly.tokens" | formatApproxNumber }} tokens · {{ .JSON.Int "weekly.messages" | formatNumber }} msgs</div>
+    {{ end }}
+    {{ if .JSON.String "limits_error" }}
+    <div class="size-h6 color-negative margin-top-5">Limits: {{ .JSON.String "limits_error" }}</div>
     {{ end }}
 
     <ul class="list list-gap-10 margin-top-15">

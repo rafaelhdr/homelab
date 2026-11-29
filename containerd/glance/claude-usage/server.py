@@ -2,7 +2,14 @@
 
 Reads the transcripts Claude Code writes under ~/.claude/projects (mounted
 read-only at CLAUDE_PROJECTS) and sums the token counts recorded on each
-assistant message. Nothing leaves the machine and no credentials are read.
+assistant message.
+
+The "% used" of the session and weekly limits isn't in the transcripts, so it
+comes from Anthropic's usage endpoint (the one behind Claude's Settings ->
+Usage page), called with Claude Code's own OAuth token read from
+CLAUDE_CREDENTIALS. The token is only read and sent to api.anthropic.com,
+never refreshed or written: when it has expired, the last good answer is
+kept until Claude Code refreshes it.
 
 GET /usage   -> JSON summary (see `summary()` for the shape)
 GET /health  -> "ok"
@@ -13,6 +20,8 @@ Stdlib only, so the container is a stock python image with no build step.
 import json
 import os
 import re
+import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +34,10 @@ PORT = int(os.environ.get("PORT", "8080"))
 # message after the block ends (or after a gap this long) opens a new one.
 BLOCK = timedelta(hours=int(os.environ.get("BLOCK_HOURS", "5")))
 DAYS = 7
+CREDENTIALS = Path(os.environ.get("CLAUDE_CREDENTIALS", "/claude-home/.credentials.json"))
+LIMITS_URL = "https://api.anthropic.com/api/oauth/usage"
+# The endpoint is rate limited; Glance polls every minute.
+LIMITS_TTL = int(os.environ.get("LIMITS_TTL", "120"))
 
 # path -> ((mtime_ns, size), [records]); files are only re-parsed when they change.
 _cache = {}
@@ -151,9 +164,61 @@ def _current_block(records, now):
     }
 
 
+_limits = {"at": 0, "data": None, "error": None}
+
+
+def _fetch_limits():
+    with open(CREDENTIALS, encoding="utf-8") as f:
+        oauth = json.load(f)["claudeAiOauth"]
+    if oauth.get("expiresAt", 0) / 1000 < time.time():
+        raise RuntimeError("token expired; waiting for Claude Code to refresh it")
+    req = urllib.request.Request(LIMITS_URL, headers={
+        "Authorization": f"Bearer {oauth['accessToken']}",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "glance-claude-usage",
+    })
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def _limits_raw():
+    now = time.time()
+    if now - _limits["at"] >= LIMITS_TTL:
+        _limits["at"] = now
+        try:
+            _limits["data"], _limits["error"] = _fetch_limits(), None
+        except Exception as e:  # keep the last good answer
+            _limits["error"] = str(e)
+    return _limits["data"]
+
+
+def _left(delta):
+    mins = max(0, int(delta.total_seconds() // 60))
+    days, mins = divmod(mins, 24 * 60)
+    hours, mins = divmod(mins, 60)
+    return f"{days}d {hours}h" if days else f"{hours}h {mins}m"
+
+
+def _limit(raw, key, length, records, now, fmt):
+    """One limit as Claude shows it, plus the local token counts for its window."""
+    w = (raw or {}).get(key)
+    if not w or not w.get("resets_at"):
+        return {"available": False}
+    end = datetime.fromisoformat(w["resets_at"])
+    start = end - length
+    return {
+        "available": True,
+        "percent": round(w.get("utilization") or 0),
+        "resets_local": end.astimezone().strftime(fmt),
+        "time_left": _left(end - now),
+        **_sum([r for r in records if r["ts"] >= start]),
+    }
+
+
 def summary():
     with _lock:
         records = _load()
+        raw = _limits_raw()
     now = datetime.now(timezone.utc)
     local_now = now.astimezone()
     today0 = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -176,6 +241,9 @@ def summary():
     return {
         "generated_at": local_now.isoformat(timespec="seconds"),
         "block": _current_block(records, now),
+        "session": _limit(raw, "five_hour", timedelta(hours=5), records, now, "%H:%M"),
+        "weekly": _limit(raw, "seven_day", timedelta(days=7), records, now, "%a %H:%M"),
+        "limits_error": _limits["error"],
         "today": _sum([r for r in records if r["ts"] >= today0]),
         "week": _sum(week),
         "all_time": _sum(records),

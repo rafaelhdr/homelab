@@ -27,8 +27,9 @@ services:
   # Claude usage
   # Backend for the Claude usage widget (config/widgets/claude-usage.yml): a
   # stdlib-Python JSON API over the transcripts Claude Code writes to
-  # ~/.claude/projects (mounted read-only). Token counts only — no
-  # credentials, nothing sent anywhere. Source: ./claude-usage/server.py
+  # ~/.claude/projects (mounted read-only), plus the session/weekly limits
+  # from Anthropic's usage endpoint, using Claude Code's OAuth token (read
+  # only, never refreshed). Source: ./claude-usage/server.py
   #
   # No host port: only Glance talks to it, over the compose network.
   #
@@ -40,7 +41,12 @@ services:
     volumes:
       - ./claude-usage:/app:ro
       - ${HOME}/.claude/projects:/claude/projects:ro
-      # Day boundaries and the 5h-window reset time use the host timezone.
+      # Claude Code's OAuth token, read-only, for the session/weekly "% used"
+      # (Anthropic's usage endpoint). The whole folder rather than the file:
+      # Claude Code replaces the file when it refreshes the token, and a
+      # single-file bind mount would keep showing the old one.
+      - ${HOME}/.claude:/claude-home:ro
+      # Day boundaries and reset times use the host timezone.
       - /etc/localtime:/etc/localtime:ro
 
   #
