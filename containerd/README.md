@@ -1,6 +1,6 @@
 # containerd / nerdctl
 
-The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance) — the only deployment mechanism since the old K3s/Helmfile stack was removed in 2026-10.
+The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance, Home Assistant) — the only deployment mechanism since the old K3s/Helmfile stack was removed in 2026-10.
 
 ## Setup (Immich)
 
@@ -15,7 +15,7 @@ The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, J
 
 ## Data root
 
-Service data (Immich `library`/`postgres`, `adguard/`, `jellyfin/`, `gitea/`, `hermes-data/`, `plik/`, `multica/`) lives under `DATA_ROOT`, which defaults to `.` (this folder) so the stack stays standalone. On the server it points at a directory outside any git tree — set `DATA_ROOT=/home/rafaelhdr/homelab-data` in `.env` to keep live state out of clones (`git clean` can't touch it).
+Service data (Immich `library`/`postgres`, `adguard/`, `jellyfin/`, `gitea/`, `hermes-data/`, `plik/`, `multica/`, `homeassistant-data/`) lives under `DATA_ROOT`, which defaults to `.` (this folder) so the stack stays standalone. On the server it points at a directory outside any git tree — set `DATA_ROOT=/home/rafaelhdr/homelab-data` in `.env` to keep live state out of clones (`git clean` can't touch it).
 
 ## Notes (Immich)
 
@@ -49,6 +49,69 @@ Dashboard ([source](https://github.com/glanceapp/glance)) at `http://dash.intern
 ### Bumping the version
 
 `image: docker.io/glanceapp/glance:<version>` in `docker-compose.yml`, then `nerdctl compose up -d glance`. Check the release notes for widget/template changes.
+
+## Home Assistant
+
+Home automation hub ([docs](https://www.home-assistant.io/installation/linux#docker-compose)), run as **Home Assistant Container**: just HA Core, without the Supervisor or the add-on store. One container, `homeassistant`.
+
+- **Web**: `http://home.internal` (Caddy → `homeassistant:8123`). No host port. AdGuard needs a DNS rewrite `home.internal`, same answer as `photos.internal`. The mobile app works through the same URL.
+- **Config**: two seeds go into `homeassistant-data/` once, before the first start (see First run). After that the live copies are HA's, like Hermes' `config.yaml`.
+  - `homeassistant/configuration.yaml.example` → `configuration.yaml`: HA's default config.
+  - `homeassistant/http.json` → `.storage/http`: HA's HTTP settings, with `X-Forwarded-For` trusted from the compose network (`10.4.0.0/16`). Without it, HA answers every request that comes through Caddy with **400 Bad Request**.
+- **Why not `http:` in `configuration.yaml`**: in current releases (seen on 2026.11.3), HA moves the YAML `http:` block into `.storage/http` as a *pending trial*. An admin has to confirm it in the UI within 5 minutes, or HA reverts to the last confirmed config, which has no proxy settings. On a fresh install no admin exists yet, so it always reverts, and after that HA ignores the YAML block for good. Seeding `.storage/http` directly skips the trial. To change these settings later, use Settings → System → Network in the UI, and confirm within 5 minutes.
+- **Data**: `./homeassistant-data` (under `DATA_ROOT`) holds `configuration.yaml`, `.storage/` (users, device and entity registries, integration config entries), and `home-assistant_v2.db` (SQLite history). It's backed up by `kopia-homelab-backup`, and the SQLite dump picks up the recorder DB automatically. `deps/`, `tts/`, logs and HA's own `backups/` are excluded. Never commit it (gitignored).
+
+### How it reaches devices (and what it can't do here)
+
+The stack runs on **rootless** containerd, so each container gets its own network behind rootlesskit's NAT (`gvisor-tap-vsock`). Even `network_mode: host` would mean rootlesskit's namespace, not the LAN. So that's why HA runs on the normal compose network like everything else. Here's what works and what doesn't:
+
+| | Works? | Notes |
+|---|---|---|
+| HA → device on the LAN (HTTP, WebSocket, TCP) | ✅ | NAT'd outbound, like any container reaching the internet. Most local integrations work this way, Shelly included. |
+| Cloud integrations (Tuya, Google, …) | ✅ | Outbound internet. |
+| Device → HA on the LAN (webhooks, a device's "outbound WebSocket") | ⚠️ | Has to go to `http://home.internal` (port 80, Caddy) or a published port. Battery-powered Shelly devices need this; mains-powered ones don't. |
+| Auto-discovery (mDNS/zeroconf, SSDP, DHCP) | ❌ | Multicast never reaches the container. Add devices **by IP** (Settings → Devices & services → Add integration → *name* → enter host). Give each device a DHCP reservation so its IP never changes. |
+| Matter / Thread, HomeKit Bridge, Sonos, Chromecast push | ❌ | They need host networking and IPv6/multicast. That would mean running HA outside rootless containerd. |
+| USB radios (Zigbee/Z-Wave sticks) | ⚠️ | Prefer a **network** coordinator (e.g. an Ethernet/PoE Zigbee coordinator such as SLZB-06). ZHA or Zigbee2MQTT talk to it over TCP, so nothing is passed through. A USB stick needs `devices:` passthrough, and the host user must be able to open `/dev/ttyUSB*`. |
+
+### The Shelly switch
+
+The current device is a **Shelly 1 Mini Gen3** (`shelly1minig3-5432045e31e8`) at `192.168.51.186`, with no device password. Gen2+ Shelly devices speak RPC over a WebSocket that **HA opens to the device**. That direction works fine here, and state changes are pushed to HA over that connection right away, without polling. Tested with a throwaway instance on `homelab_default`: the integration added the device by IP and created `switch.shelly1minig3_5432045e31e8` (the relay), `binary_sensor.…_input_0` (the wall-switch input), a restart button and a firmware `update` entity.
+
+1. Settings → Devices & services → **Add integration** → *Shelly* → host `192.168.51.186`.
+2. Reserve that IP in the router's DHCP, so the config entry keeps pointing at the right device.
+3. Optional: set a device password in the Shelly web UI first (`http://192.168.51.186` → Settings → Authentication). HA will then ask for it.
+
+### Adding more devices later
+
+For each new device, check how its HA integration connects. The integration page lists its **IoT class**:
+
+- **Local polling / Local push where HA connects out** (Shelly, ESPHome, Tasmota, WLED, Hue bridge, most IP devices): add by IP. Nothing else is needed.
+- **Needs an MQTT broker** (Tasmota-MQTT, Zigbee2MQTT, Frigate, …): add a `mosquitto` service to this compose file. There are no add-ons in Container mode, so every "add-on" becomes its own service. Point the integration at `mosquitto:1883`.
+- **Zigbee**: a network coordinator plus ZHA (built in) is the simplest setup here. Use Zigbee2MQTT (its own service + Mosquitto) if you want its wider device support.
+- **Matter / Thread / HomeKit devices**: don't work with this setup (see table above). If they become important, HA has to move to the host network outside rootless containerd. That's a bigger change, so plan it in its own issue.
+
+### First run
+
+```bash
+cd containerd
+D=${DATA_ROOT:-.}/homeassistant-data   # DATA_ROOT as set in .env
+mkdir -p "$D"
+cp homeassistant/configuration.yaml.example "$D/configuration.yaml"
+touch "$D"/{automations,scripts,scenes}.yaml   # configuration.yaml !includes them
+mkdir -p "$D/.storage"
+cp homeassistant/http.json "$D/.storage/http"   # trust Caddy (see Config above)
+nerdctl compose up -d homeassistant
+nerdctl compose up -d --force-recreate caddy    # picks up the new site
+```
+
+1. AdGuard: DNS rewrite `home.internal`, same answer as `photos.internal`.
+2. Open `http://home.internal` and go through onboarding (owner account, location, units).
+3. Add the Shelly (above).
+
+### Bumping the version
+
+`image: ghcr.io/home-assistant/home-assistant:<version>` in `docker-compose.yml`, then `nerdctl compose up -d homeassistant`. HA migrates its own `.storage` and DB on start. Read the release notes' **Backward-incompatible changes** section first. HA releases monthly (`YYYY.MM.patch`).
 
 ## Multica
 

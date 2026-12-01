@@ -3,7 +3,7 @@
 ## Project
 
 Containerd/nerdctl Compose stack for the homelab — Immich, Gitea, Caddy, AdGuard,
-Jellyfin, Hermes, Plik, Multica, Glance, all defined in `containerd/docker-compose.yml` (see
+Jellyfin, Hermes, Plik, Multica, Glance, Home Assistant, all defined in `containerd/docker-compose.yml` (see
 `containerd/README.md` for per-service notes). Host-level config (systemd units)
 is applied with Ansible via `just deploy` (`ansible/playbook.yml`), which also
 installs Hermes' dependency extras (`matrix`, `voice`) into the running container.
@@ -30,8 +30,8 @@ One systemd timer/service pair, `kopia-homelab-backup`, runs `/usr/local/bin/hom
 
 Each run:
 
-1. **Dumps** into `DATA_ROOT/backups/` (mode 0700): `multica.sql.gz` (`pg_dump` of `multica_postgres`), `sqlite/<relative path>` (an online `.backup` copy of every SQLite DB under `DATA_ROOT` — Gitea, Hermes incl. the Matrix E2EE `crypto.db`, Plik, Jellyfin), and `containerd.env` (the gitignored compose secrets).
-2. **Snapshots two kopia sources:** `DATA_ROOT/library` (Immich, its own snapshot history — restore-drill depends on it) and `DATA_ROOT` itself, filtered by `.kopiaignore`. Anything new under `DATA_ROOT` is backed up by default; `.kopiaignore` lists what isn't: `library/` (own source), the live Postgres dirs `postgres/` and `multica/postgres/` (unsafe to copy while running — covered by the dumps), `adguard/work/` (query log), Hermes caches/installs/tools/logs, Jellyfin cache/metadata/extracted subtitles, and `*-backup-*` upgrade copies. `~/media` is deliberately not backed up. `DATA_ROOT` minus all that is ~100 MB.
+1. **Dumps** into `DATA_ROOT/backups/` (mode 0700): `multica.sql.gz` (`pg_dump` of `multica_postgres`), `sqlite/<relative path>` (an online `.backup` copy of every SQLite DB under `DATA_ROOT` — Gitea, Hermes incl. the Matrix E2EE `crypto.db`, Plik, Jellyfin, Home Assistant's recorder), and `containerd.env` (the gitignored compose secrets).
+2. **Snapshots two kopia sources:** `DATA_ROOT/library` (Immich, its own snapshot history — restore-drill depends on it) and `DATA_ROOT` itself, filtered by `.kopiaignore`. Anything new under `DATA_ROOT` is backed up by default; `.kopiaignore` lists what isn't: `library/` (own source), the live Postgres dirs `postgres/` and `multica/postgres/` (unsafe to copy while running — covered by the dumps), `adguard/work/` (query log), Hermes caches/installs/tools/logs, Home Assistant deps/tts/logs/own backups, Jellyfin cache/metadata/extracted subtitles, and `*-backup-*` upgrade copies. `~/media` is deliberately not backed up. `DATA_ROOT` minus all that is ~100 MB.
 
 **Container-owned files.** Rootless containerd maps container uids onto subuids (e.g. `hermes-data/` is 100999, mode 0700), which the host user can't read. The script runs the SQLite copies and the `DATA_ROOT` snapshot inside the rootlesskit user namespace (`nsenter -U -m -t $(cat $XDG_RUNTIME_DIR/containerd-rootless/child_pid)` — what `nerdctl unshare` does; this nerdctl build lacks it). There we are root, so everything is readable, and what kopia writes still lands as our user. The library is snapshotted outside the namespace so its recorded ownership stays as before. **Restore `DATA_ROOT` paths inside the namespace too** to get the original ownership back, e.g.:
 
@@ -53,10 +53,11 @@ If a live SQLite file comes back corrupt (it was copied mid-write), use its twin
 
 ```
 ├── containerd/
-│   ├── docker-compose.yml      # The whole stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance)
+│   ├── docker-compose.yml      # The whole stack (Immich, Gitea, Caddy, AdGuard, Jellyfin, Hermes, Plik, Multica, Glance, Home Assistant)
 │   ├── Caddyfile
 │   ├── README.md               # Per-service notes (data layout, gotchas)
 │   ├── hermes/                 # Hermes personas + .example config seeds
+│   ├── homeassistant/          # Home Assistant configuration.yaml seed
 │   └── glance/                 # Glance module, `include`d by the main compose file
 │       ├── docker-compose.yml  #   glance + claude-usage + container-stats services
 │       ├── config/             #   glance.yml + widgets/ (one file per widget)

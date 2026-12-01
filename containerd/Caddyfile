@@ -53,3 +53,11 @@ http://kanban.internal {
 http://dash.internal {
 	reverse_proxy glance:8080
 }
+
+# Home Assistant. No host port is published, so this site is the only way in.
+# HA rejects proxied requests (400) unless the proxy is in its trusted_proxies,
+# which live in .storage/http — seeded from homeassistant/http.json.
+# WebSockets (/api/websocket) are upgraded by Caddy without extra directives.
+http://home.internal {
+	reverse_proxy homeassistant:8123
+}

@@ -36,6 +36,13 @@
 /jellyfin/config/data/attachments/
 /jellyfin/config/log/
 
+# Home Assistant: Python packages integrations install at runtime, TTS cache, logs, and
+# HA's own backup archives (kopia already has everything they would contain).
+/homeassistant-data/deps/
+/homeassistant-data/tts/
+/homeassistant-data/backups/
+/homeassistant-data/home-assistant.log*
+
 # Local copies taken before upgrades (e.g. gitea-backup-28.1.0-20261127).
 /*-backup-*/
 

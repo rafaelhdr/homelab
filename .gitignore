@@ -42,3 +42,7 @@ containerd/multica/
 # Python bytecode caches
 __pycache__/
 *.py[cod]
+
+# Home Assistant live config, .storage (device registry, auth) and recorder DB.
+# `containerd/homeassistant/` is the tracked source, as with hermes/hermes-data.
+containerd/homeassistant-data/

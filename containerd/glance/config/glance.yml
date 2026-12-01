@@ -44,6 +44,11 @@ pages:
                 url: http://share.internal
                 check-url: http://plik:8080/
                 icon: mdi:file-upload
+              - title: Home Assistant
+                url: http://home.internal
+                # Public, no auth needed.
+                check-url: http://homeassistant:8123/manifest.json
+                icon: di:home-assistant
               - title: Hermes
                 url: http://hermes.internal
                 # Public by design; / is a 302 to the login page.
