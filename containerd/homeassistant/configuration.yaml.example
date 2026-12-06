@@ -1,0 +1,18 @@
+# Home Assistant configuration seed. Copy to $DATA_ROOT/homeassistant-data/configuration.yaml
+# before the first start (see containerd/README.md → Home Assistant). After that the live
+# copy is HA's and this file is only a reference — edit the live one, then restart:
+#   nerdctl compose restart homeassistant
+#
+# Same as what HA writes on a fresh install. No `http:` block: current HA (2026.11.3) keeps the
+# HTTP settings in .storage/http instead, seeded from homeassistant/http.json (see README).
+
+# Loads the default set of integrations (frontend, history, energy, backup, ...).
+default_config:
+
+frontend:
+  themes: !include_dir_merge_named themes
+
+# The UI editors write these files.
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

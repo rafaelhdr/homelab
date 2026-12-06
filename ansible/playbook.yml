@@ -1,43 +1,180 @@
 ---
-- name: Deploy Kopia Immich backup timer
+- name: Deploy Kopia homelab backup, Hermes dependencies and the hostnet stack
   hosts: all
   become: true
 
   vars:
-    immich_library_path: /home/rafaelhdr/homelab/library
+    # Must match DATA_ROOT in containerd/.env on the server.
+    data_root: /home/rafaelhdr/homelab-data
+    immich_library_path: "{{ data_root }}/library"
+    # The live checkout the stack runs from; its gitignored .env is copied into the backup.
+    compose_dir: /home/rafaelhdr/homelab/homelab-public/containerd
+    backup_uid: "{{ ansible_facts.getent_passwd[ansible_user][1] }}"
+    # Hermes dependency extras that must exist in hermes-data/installs/. That dir is
+    # excluded from backups (kopiaignore.j2) and Hermes does not reinstall these on
+    # its own, so a restore or a fresh data dir loses them until this play runs.
+    #   matrix: the Matrix platform adapter (mautrix[encryption])
+    #   voice:  faster-whisper, for local transcription of voice messages (stt: in config.yaml)
+    hermes_pm_extras: [matrix, voice]
+    # LAN NIC the Matter devices are on; also PRIMARY_INTERFACE in hostnet/docker-compose.yml.
+    matter_lan_interface: eno0
+
+  pre_tasks:
+    - name: Look up the backup user's uid
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ansible_user }}"
 
   tasks:
-    - name: Install kopia-immich-backup.service
-      ansible.builtin.template:
-        src: templates/kopia-immich-backup.service.j2
-        dest: /etc/systemd/system/kopia-immich-backup.service
-        owner: root
-        group: root
-        mode: "0644"
-      notify: Restart kopia-immich-backup timer
-
-    - name: Install kopia-immich-backup.timer
-      ansible.builtin.template:
-        src: templates/kopia-immich-backup.timer.j2
-        dest: /etc/systemd/system/kopia-immich-backup.timer
-        owner: root
-        group: root
-        mode: "0644"
-      notify: Restart kopia-immich-backup timer
-
-    - name: Enable and start kopia-immich-backup.timer
+    # Replaced by kopia-homelab-backup, which snapshots the same library path (so its
+    # snapshot history carries on) plus the rest of DATA_ROOT.
+    - name: Stop and disable the old kopia-immich-backup.timer
       ansible.builtin.systemd:
         name: kopia-immich-backup.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the old kopia-immich-backup units
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}"
+        state: absent
+      loop:
+        - kopia-immich-backup.service
+        - kopia-immich-backup.timer
+
+    - name: Install the homelab-backup script
+      ansible.builtin.template:
+        src: templates/homelab-backup.sh.j2
+        dest: /usr/local/bin/homelab-backup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the DATA_ROOT .kopiaignore
+      ansible.builtin.template:
+        src: templates/kopiaignore.j2
+        dest: "{{ data_root }}/.kopiaignore"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0644"
+
+    - name: Install kopia-homelab-backup.service
+      ansible.builtin.template:
+        src: templates/kopia-homelab-backup.service.j2
+        dest: /etc/systemd/system/kopia-homelab-backup.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart kopia-homelab-backup timer
+
+    - name: Install kopia-homelab-backup.timer
+      ansible.builtin.template:
+        src: templates/kopia-homelab-backup.timer.j2
+        dest: /etc/systemd/system/kopia-homelab-backup.timer
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart kopia-homelab-backup timer
+
+    - name: Enable and start kopia-homelab-backup.timer
+      ansible.builtin.systemd:
+        name: kopia-homelab-backup.timer
         daemon_reload: true
         enabled: true
         state: started
+
+    # Rootless nerdctl: runs as the compose user, against that user's containerd.
+    # Idempotent — installs only what `hermes pm status` doesn't already record,
+    # and restarts hermes only then (the gateway picks a new dependency environment
+    # at boot). Skipped, not failed, when the hermes container isn't running yet.
+    - name: Ensure Hermes dependency extras ({{ hermes_pm_extras | join(', ') }})
+      become: true
+      become_user: "{{ ansible_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ backup_uid }}"
+        PATH: "/usr/local/bin:/usr/bin:/bin"
+      ansible.builtin.shell: |
+        set -eu
+        if [ "$(nerdctl inspect -f '{{ '{{' }}.State.Running{{ '}}' }}' hermes 2>/dev/null)" != "true" ]; then
+          echo "SKIPPED: hermes container not running"; exit 0
+        fi
+        H="nerdctl exec -u hermes -e HOME=/opt/data hermes"
+        changed=0
+        # `pm install --extra` refuses with "pnpm: not installed or outdated" until
+        # pnpm is in /opt/data/tools (also excluded from backups).
+        if ! $H hermes pm env 2>/dev/null | grep -q pnpm; then
+          $H hermes pm install pnpm; changed=1
+        fi
+        have=$($H hermes pm status 2>/dev/null \
+          | python3 -c 'import sys,json; print(" ".join(json.load(sys.stdin).get("feature_list") or []))' || true)
+        for extra in {{ hermes_pm_extras | join(' ') }}; do
+          case " $have " in *" $extra "*) ;; *) $H hermes pm install --extra "$extra"; changed=1 ;; esac
+        done
+        if [ "$changed" = 1 ]; then nerdctl restart hermes >/dev/null; echo CHANGED; fi
+      args:
+        executable: /bin/sh
+      register: hermes_extras
+      changed_when: "'CHANGED' in hermes_extras.stdout"
+
+    # --- Home Assistant + Matter Server (containerd/hostnet/) -------------------
+    # Rootful containerd with host networking: Matter needs the real LAN (IPv6
+    # link-local, mDNS, BlueZ over D-Bus), which rootless can't provide. See
+    # containerd/README.md#home-assistant.
+
+    # matter-server commissions Wi-Fi Matter devices over the host adapter (hci0).
+    - name: Enable and start bluetooth.service
+      ansible.builtin.systemd:
+        name: bluetooth.service
+        enabled: true
+        state: started
+
+    # Matter talks to devices over IPv6 link-local UDP on ephemeral ports (the
+    # matter.js docs advise against pinning 5540), so scope by interface + prefix.
+    # ansible-core only (no community.general), hence the shell + grep for idempotence.
+    - name: Allow Matter (IPv6 link-local UDP) in on the LAN interface
+      ansible.builtin.shell: |
+        set -eu
+        if ufw status | grep -q 'on {{ matter_lan_interface }}.*fe80::/10'; then exit 0; fi
+        ufw allow in on {{ matter_lan_interface }} from fe80::/10 proto udp comment 'Matter (IPv6 link-local, LAN)'
+        echo CHANGED
+      args:
+        executable: /bin/sh
+      register: matter_ufw
+      changed_when: "'CHANGED' in matter_ufw.stdout"
+
+    # Only DATA_ROOT: `--env-file ../.env` would pass every secret of the main
+    # stack into these containers.
+    - name: Write containerd/hostnet/.env
+      ansible.builtin.copy:
+        dest: "{{ compose_dir }}/hostnet/.env"
+        content: "DATA_ROOT={{ data_root }}\n"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+
+    - name: Create host-network service data dirs (owned by the user, uid 1000 in the containers)
+      ansible.builtin.file:
+        path: "{{ data_root }}/{{ item }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+      loop: [homeassistant-data, matter-server-data]
+
+    - name: Bring up the hostnet stack (rootful nerdctl)
+      ansible.builtin.command:
+        cmd: nerdctl compose up -d
+        chdir: "{{ compose_dir }}/hostnet"
+      register: hostnet_up
+      changed_when: "'Creating container' in hostnet_up.stderr or 'Recreating' in hostnet_up.stderr"
 
   handlers:
     # systemd doesn't pick up an OnCalendar change on an already-running timer from
     # daemon-reload alone — the running instance keeps the schedule it started with
     # until restarted. Only fires when the service/timer file content actually changed.
-    - name: Restart kopia-immich-backup timer
+    - name: Restart kopia-homelab-backup timer
       ansible.builtin.systemd:
-        name: kopia-immich-backup.timer
+        name: kopia-homelab-backup.timer
         daemon_reload: true
         state: restarted

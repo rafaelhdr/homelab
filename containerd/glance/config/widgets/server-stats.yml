@@ -1,0 +1,16 @@
+# Host CPU, RAM, swap, disk, temperature and uptime: Glance's built-in
+# server-stats widget, reading the host through the glance container.
+# /proc/stat, /proc/meminfo and /proc/uptime aren't namespaced, so the numbers
+# are the host's. Disks need the filesystem mounted into the container: the
+# host's / is mounted read-only at /host/root in ../../docker-compose.yml.
+# Add another disk by mounting it under /host and listing it here.
+# Included from glance.yml.
+- type: server-stats
+  servers:
+    - type: local
+      name: homelab
+      hide-mountpoints-by-default: true
+      mountpoints:
+        "/host/root":
+          name: Root
+          hide: false

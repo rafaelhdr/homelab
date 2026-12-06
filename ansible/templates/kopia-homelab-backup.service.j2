@@ -1,0 +1,13 @@
+[Unit]
+Description=Kopia snapshot of homelab service data (Immich library + DATA_ROOT)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ ansible_user }}
+Environment=HOME=/home/{{ ansible_user }}
+# Rootless nerdctl (DB dumps) and the rootlesskit namespace (reading container-owned
+# files) are both found through the user's runtime dir; lingering keeps it alive.
+Environment=XDG_RUNTIME_DIR=/run/user/{{ backup_uid }}
+ExecStart=/usr/local/bin/homelab-backup

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Managed by Ansible (ansible/templates/homelab-backup.sh.j2) — edit there, then `just deploy`.
+#
+# One kopia run for the whole homelab:
+#   1. Take consistent dumps of the databases into {{ data_root }}/backups/
+#      (Multica Postgres via pg_dump, every SQLite DB via `.backup`, plus the compose .env).
+#   2. Snapshot the Immich library and {{ data_root }} (filtered by {{ data_root }}/.kopiaignore).
+#
+# Container data is owned by rootless-containerd subuids (e.g. hermes-data is 100999, mode
+# 0700), which our host user can't read. Steps that read it run inside the rootlesskit user
+# namespace, where we are root and those uids map back to us — files written there are still
+# owned by {{ ansible_user }} on the host, so kopia's config and cache stay ours.
+set -uo pipefail
+
+DATA_ROOT={{ data_root }}
+LIBRARY={{ immich_library_path }}
+COMPOSE_ENV={{ compose_dir }}/.env
+DUMPS=$DATA_ROOT/backups
+failed=0
+
+log() { echo "homelab-backup: $*"; }
+fail() { log "ERROR: $*"; failed=1; }
+
+# Run a command inside the rootlesskit namespace (same as `nerdctl unshare`, which this
+# nerdctl build lacks). Falls back to running it directly if containerd isn't up.
+in_userns() {
+  local pidfile=$XDG_RUNTIME_DIR/containerd-rootless/child_pid
+  if [ -r "$pidfile" ]; then
+    nsenter -U --preserve-credentials -m -t "$(cat "$pidfile")" "$@"
+  else
+    log "WARNING: rootless containerd not running; running '$1' without the user namespace"
+    "$@"
+  fi
+}
+
+mkdir -p "$DUMPS"
+chmod 0700 "$DUMPS"
+
+# --- Multica Postgres -------------------------------------------------------------------
+# Copying a running Postgres's files isn't safe, so its data dir is ignored and this dump is
+# what gets backed up. Restore: gunzip -c multica.sql.gz | nerdctl exec -i multica_postgres psql -U multica -d multica
+if nerdctl exec multica_postgres pg_dump -U multica -d multica --clean --if-exists \
+    | gzip > "$DUMPS/multica.sql.gz.tmp"; then
+  mv "$DUMPS/multica.sql.gz.tmp" "$DUMPS/multica.sql.gz"
+else
+  rm -f "$DUMPS/multica.sql.gz.tmp"
+  fail "pg_dump of multica_postgres failed"
+fi
+
+# --- SQLite (Gitea, Hermes, Plik, Jellyfin, ...) ---------------------------------------
+# The live files are snapshotted too, but they're mid-write (WAL); `.backup` gives a
+# consistent copy of each under backups/sqlite/<same relative path>. Rebuilt every run so
+# deleted databases don't linger.
+if ! in_userns bash -s "$DATA_ROOT" "$DUMPS/sqlite" <<'INNER'
+set -uo pipefail
+root=$1 out=$2 rc=0
+rm -rf "$out.tmp" && mkdir -p "$out.tmp"
+while IFS= read -r -d '' db; do
+  head -c 16 "$db" 2>/dev/null | grep -q '^SQLite format 3' || continue
+  rel=${db#"$root"/}
+  mkdir -p "$out.tmp/$(dirname "$rel")"
+  sqlite3 "file:$db?mode=ro" ".timeout 10000" ".backup '$out.tmp/$rel'" \
+    || { echo "homelab-backup: ERROR: sqlite backup of $rel failed"; rc=1; }
+done < <(find "$root" \
+  \( -path "$root/backups" -o -path "$root/library" -o -path "$root/postgres" \
+     -o -path "$root/multica/postgres" -o -path "$root/adguard/work" -o -name '*-backup-*' \
+     -o -path "$root/hermes-data/cache" -o -path "$root/hermes-data/installs" \
+     -o -path "$root/hermes-data/tools" -o -path "$root/jellyfin/cache" \) -prune \
+  -o -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
+rm -rf "$out" && mv "$out.tmp" "$out"
+exit $rc
+INNER
+then
+  fail "one or more SQLite backups failed"
+fi
+
+# --- Compose secrets ---------------------------------------------------------------------
+# containerd/.env is gitignored, so this copy (inside the encrypted kopia repo) is the only
+# other place DB passwords, the Multica JWT secret and DATA_ROOT are kept.
+if install -m 0600 "$COMPOSE_ENV" "$DUMPS/containerd.env"; then :; else fail "copying $COMPOSE_ENV failed"; fi
+
+# --- Snapshot ----------------------------------------------------------------------------
+# Two sources. The library keeps its own snapshot history (restore-drill depends on it) and
+# is ours on the host, so it's snapshotted directly — inside the namespace every file would
+# be recorded as uid 0. DATA_ROOT carries everything else (/library/ is in its .kopiaignore)
+# and is snapshotted inside the namespace so container-owned files are readable; restore it
+# the same way to get the original ownership back (see AGENTS.md → Backups).
+if ! /usr/bin/kopia snapshot create "$LIBRARY"; then
+  fail "kopia snapshot of $LIBRARY failed"
+fi
+if ! in_userns /usr/bin/kopia snapshot create "$DATA_ROOT"; then
+  fail "kopia snapshot of $DATA_ROOT failed"
+fi
+
+exit $failed

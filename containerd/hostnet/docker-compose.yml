@@ -1,0 +1,84 @@
+#
+# Host-network services: Home Assistant's Matter stack.
+#
+# Runs on the ROOTFUL (system) containerd, separate from the rootless stack in
+# ../docker-compose.yml, because Matter needs the real LAN: IPv6 link-local,
+# mDNS multicast and BlueZ over D-Bus. Rootless `network_mode: host` only joins
+# rootlesskit's namespace behind its NAT, which breaks all three.
+#
+#   cd containerd/hostnet
+#   grep '^DATA_ROOT=' ../.env > .env     # once; gitignored
+#   sudo nerdctl compose up -d
+#
+# The local .env holds only DATA_ROOT. Don't use `--env-file ../.env` instead:
+# nerdctl passes --env-file through to every container, which would leak all
+# of the main stack's secrets into them. This project is NOT included by
+# ../docker-compose.yml and must never be: different runtime.
+# `nerdctl ps` (rootless) does not show these containers; `sudo nerdctl ps` does.
+#
+# Every container runs as uid 1000 (= the host user under rootful containerd),
+# so files in DATA_ROOT stay owned by that user and kopia-homelab-backup, which
+# reads DATA_ROOT inside the rootless user namespace, can still read them.
+# Host root would show up there as `nobody` and 0600 files would be skipped.
+#
+name: homelab-hostnet
+
+services:
+  #
+  # Home Assistant
+  # Home automation hub, "Home Assistant Container" install: HA Core only, no
+  # Supervisor or add-ons — anything an add-on would provide is its own service
+  # (the Matter Server below).
+  # Source: https://www.home-assistant.io/installation/linux#docker-compose
+  #
+  # Host network: mDNS/SSDP discovery, Matter and LAN push all work. Caddy (in
+  # the rootless stack) reaches it at <host LAN IP>:8123 and the requests arrive
+  # from the host's own LAN IP, which must be in trusted_proxies (.storage/http,
+  # seeded from ../homeassistant/http.json) or HA answers 400.
+  #
+  # /run/dbus: HA's Bluetooth integration (default_config) scans through BlueZ;
+  # without the socket it logs tracebacks. It shares hci0 with matter-server,
+  # which BlueZ allows.
+  #
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:2026.11.3
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    volumes:
+      - ${DATA_ROOT:-..}/homeassistant-data:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+
+  #
+  # Matter Server (matter.js — the Python server is discontinued)
+  # Matter controller; Home Assistant's Matter integration talks to it over
+  # ws://127.0.0.1:5580/ws. Owns the Matter fabric: losing matter-server-data/
+  # means re-pairing every Matter device.
+  # Source: https://github.com/matter-js/matterjs-server
+  #
+  # BLE commissioning uses the host adapter (hci0) through BlueZ over D-Bus, so
+  # the host needs `bluetooth.service` running. BlueZ's default D-Bus policy
+  # lets non-root users talk to org.bluez, so uid 1000 is enough.
+  #
+  # LISTEN_ADDRESS keeps the WebSocket API + dashboard on localhost: it has no
+  # authentication, and the NetBird interface (wt0) bypasses ufw. Dashboard:
+  # `ssh -L 5580:127.0.0.1:5580 <host>` then http://localhost:5580.
+  #
+  matter-server:
+    container_name: matter-server
+    image: ghcr.io/matter-js/matterjs-server:1.6.1
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    environment:
+      STORAGE_PATH: /data
+      LISTEN_ADDRESS: 127.0.0.1
+      PRIMARY_INTERFACE: eno0
+      NOBLE_BINDINGS: dbus
+      BLUETOOTH_ADAPTER: "0"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${DATA_ROOT:-..}/matter-server-data:/data
+      - /run/dbus:/run/dbus:ro

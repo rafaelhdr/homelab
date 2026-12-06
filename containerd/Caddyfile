@@ -5,3 +5,62 @@ http://photos.internal {
 http://dns.internal {
 	reverse_proxy adguardhome:80
 }
+
+http://media.internal {
+	reverse_proxy jellyfin:8096
+}
+
+# Gitea WebUI + HTTP clone/push. Caddy forwards Host/X-Forwarded-Proto and
+# upgrades the /-/ws WebSocket itself, so no extra directives are needed.
+# Git-over-SSH does not go through here — it is published on host port 2222.
+http://git.internal {
+	reverse_proxy gitea:3000
+}
+
+# Hermes dashboard. Only Caddy can reach the container (it publishes no host
+# port), so this site is the whole access surface. The dashboard enforces its
+# own basic auth (see hermes/host/.env.example) — Hermes refuses to bind
+# 0.0.0.0 without an auth provider — so / answers 302 → /login. Recreate this
+# container after editing: a replaced file gets a new inode and a running
+# container keeps reading the old one.
+http://hermes.internal {
+	reverse_proxy hermes:9119
+}
+
+# Plik (file/text sharing). No host port is published, so this site is the
+# only way in.
+http://share.internal {
+	reverse_proxy plik:8080
+}
+
+# Multica. WebSockets go straight to the backend (Next.js rewrites can't carry
+# the Upgrade); everything else hits the frontend, which proxies /api, /auth
+# and /health to the backend. `/ws /ws/*`, not `/ws*`: that glob would also eat
+# workspace slugs like /ws-foo. flush_interval -1 stops Caddy buffering frames.
+http://kanban.internal {
+	@multica_ws path /ws /ws/* /collab
+	handle @multica_ws {
+		reverse_proxy multica-backend:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy multica-frontend:3000
+	}
+}
+
+# Glance dashboard (see glance/config/glance.yml). No host port is published.
+http://dash.internal {
+	reverse_proxy glance:8080
+}
+
+# Home Assistant. Runs on the host network under ROOTFUL containerd
+# (hostnet/docker-compose.yml), so it isn't on this compose network: Caddy
+# reaches it through the host's LAN IP. Override with HA_UPSTREAM in Caddy's
+# environment if the host IP differs. Requests reach HA from that same host IP,
+# which must be in trusted_proxies (.storage/http, seeded from
+# homeassistant/http.json) or HA answers 400.
+# WebSockets (/api/websocket) are upgraded by Caddy without extra directives.
+http://home.internal {
+	reverse_proxy {$HA_UPSTREAM:192.168.51.17:8123}
+}

@@ -1,12 +1,3 @@
-# Kubeconfigs — never commit credentials
-*kubeconfig*
-
-# Helmfile state
-helmfile.yaml.lock
-
-# Helm chart dependencies
-charts/
-
 # Environment files
 .env
 
@@ -31,3 +22,27 @@ restore-drill/*
 !restore-drill/keys.txt.example
 !restore-drill/setup.sh
 !restore-drill/restore.sh
+
+# containerd service data — live state, never commit. Gitea's app.ini holds
+# its generated SECRET_KEY/INTERNAL_TOKEN, and the tree holds every repo.
+containerd/gitea/
+
+# Hermes live state: the seeded config.yaml (Hermes rewrites it on migration),
+# per-profile .env secrets and Matrix device tokens, state.db, sessions and the
+# E2EE crypto store. Note `containerd/hermes/` is the *tracked* source — the
+# `-data` suffix is what keeps the two apart under a DATA_ROOT of `.`.
+containerd/hermes-data/
+
+# Plik uploads and its SQLite metadata DB.
+containerd/plik/
+
+# Multica Postgres data and uploaded attachments.
+containerd/multica/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
+# Home Assistant live config, .storage (device registry, auth) and recorder DB.
+# `containerd/homeassistant/` is the tracked source, as with hermes/hermes-data.
+containerd/homeassistant-data/

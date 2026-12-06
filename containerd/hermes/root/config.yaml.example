@@ -1,0 +1,82 @@
+# Hermes Agent config — root profile (named profile, NOT the host).
+#
+# DELTA file, same contract as ../ons-thuis/config.yaml.example: Hermes fills
+# the rest from defaults and materialises the full config.yaml in place.
+# Matrix settings live in .env as `MATRIX_*` variables, not here.
+#
+# Neither agent is "the main one": the multiplexing host is the empty default
+# profile in ../host/, and both agents are named profiles beside each other.
+#
+# Seed:  cp config.yaml.example  ${DATA_ROOT}/hermes-data/profiles/root/config.yaml
+
+_config_version: 50
+
+model:
+  # Claude, on the Claude Pro/Max subscription. The provider is the official
+  # NousResearch plugin `claude-subscription-directsdk`: every turn runs the
+  # unmodified `claude` CLI, logged in with CLAUDE_CODE_OAUTH_TOKEN from this
+  # profile's .env. Install the CLI and the plugin first: ../README.md#claude.
+  # `sonnet` is the CLI's alias for the current Sonnet; `haiku` / `opus` also work.
+  default: sonnet
+  provider: claude-subscription-directsdk-experimental
+  # Xiaomi MiMo stays configured (XIAOMI_* in .env) so you can switch back:
+  # swap the two lines above for these, then `nerdctl restart hermes`.
+  #   default: mimo-v2.6-flash
+  #   provider: xiaomi
+
+terminal:
+  backend: local
+  cwd: /opt/data/profiles/root
+
+agent:
+  # Carried over from the previous deployment (the built-in default is 500).
+  max_turns: 90
+
+group_sessions_per_user: true
+
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+
+# Host-side ops MCP server: service start/stop/restart/status/logs under an
+# operator-approved allowlist (each call is checked server-side; refusals name
+# the missing grant). Root's principal gets the service ops; ons-thuis talks
+# to the same server as its own principal for Multica ticket filing only
+# (see ../ons-thuis/config.yaml.example).
+#
+# The URL points at the host's Netbird IP; the literal has drifted before, so
+# verify it matches what photos.internal / git.internal resolve to. The token
+# is resolved at connect time from HOMELAB_MCP_TOKEN in this profile's .env —
+# never hardcode it here. Comment this block out if no ops server runs.
+mcp_servers:
+  homelab:
+    url: http://100.82.83.52:8742/mcp
+    headers:
+      Authorization: "Bearer ${HOMELAB_MCP_TOKEN}"
+    timeout: 60
+
+# Plugin settings for the Claude provider. `notify` logs one warning per limit
+# window once the account starts drawing paid extra usage. `stop` / `ask`
+# would refuse instead, but they need Claude Code's usage lookup, which a
+# `claude setup-token` login cannot do: every request is then refused. For a
+# hard stop, turn extra usage off in the Claude account settings instead.
+plugins:
+  entries:
+    claude-subscription-directsdk-experimental:
+      settings:
+        extra_usage: notify
+
+# Voice messages in: local speech-to-text with faster-whisper, nothing leaves
+# the box. Needs the `voice` extra installed once — ../README.md#voice.
+# `small` is the best fit for 4 cores (a few seconds of speech takes ~10s);
+# `base` is faster but weaker on non-English. Blank language = auto-detect.
+stt:
+  enabled: true
+  provider: local
+  language: ""
+  local:
+    model: small
+
+# Deliberately no `gateway.multiplex_profiles` here: that flag belongs to the
+# default profile, which is the multiplexing host. A named profile setting it
+# would be ignored or rewritten.

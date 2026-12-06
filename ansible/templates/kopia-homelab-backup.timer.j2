@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Kopia homelab backup every 4 hours
+
+[Timer]
+# :15 past the 4h grid. Immich's own DB dump runs daily at 02:00 (Administration →
+# Settings → Backup), so the 04:15 run is the first to carry each new Immich dump.
+# Multica/Gitea/SQLite dumps are taken by homelab-backup itself right before snapshotting.
+OnCalendar=*-*-* 0/4:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

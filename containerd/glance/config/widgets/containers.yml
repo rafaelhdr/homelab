@@ -1,0 +1,23 @@
+# Per-container CPU and memory, from the container-stats service next door
+# (../../container-stats/server.py). Included from glance.yml.
+# Sorted by memory. CPU follows `docker stats`: 100% = one full core.
+- type: custom-api
+  title: Containers
+  cache: 30s
+  url: http://container-stats:8080/containers
+  template: |
+    <div class="flex justify-between size-h6 color-subdue">
+      <span>{{ .JSON.Int "count" }} running</span>
+      <span>{{ .JSON.Float "total_cpu_percent" }}% CPU · {{ .JSON.String "total_memory_text" }}</span>
+    </div>
+    <ul class="list list-gap-4 margin-top-10 collapsible-container" data-collapse-after="8">
+      {{ range .JSON.Array "containers" }}
+      <li class="flex justify-between items-center gap-10">
+        <span class="text-truncate color-highlight">{{ .String "name" }}</span>
+        <span class="size-h6 shrink-0">
+          <span style="display:inline-block; min-width: 6ch; text-align: right">{{ .Float "cpu_percent" }}%</span>
+          <span style="display:inline-block; min-width: 8ch; text-align: right">{{ .String "memory_text" }}</span>
+        </span>
+      </li>
+      {{ end }}
+    </ul>

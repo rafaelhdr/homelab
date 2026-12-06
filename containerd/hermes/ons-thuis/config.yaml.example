@@ -1,0 +1,91 @@
+# Hermes Agent config — ons-thuis profile (named profile, NOT the host).
+#
+# This is a DELTA file, not a full dump. Hermes fills every unspecified option
+# from its built-in defaults and materialises the complete config.yaml in place
+# on first run. Only the settings this deployment actually pins live here.
+#
+# Schema version matches hermes-agent v0.21.6 (`cli-config.yaml.example`).
+# Do not copy an older config across — let Hermes migrate, then diff.
+#
+# Matrix is deliberately absent: since v0.21.x every Matrix setting is a
+# `MATRIX_*` variable in .env, not a config.yaml section. See .env.example.
+#
+# Neither agent is "the main one": the multiplexing host is the empty default
+# profile in ../host/, and both agents are named profiles beside each other.
+#
+# Seed:  cp config.yaml.example  ${DATA_ROOT}/hermes-data/profiles/ons-thuis/config.yaml
+# The copy is writable — Hermes owns it and will rewrite it. Never bind-mount
+# this file over the live one.
+
+_config_version: 50
+
+model:
+  # Claude, on the Claude Pro/Max subscription. The provider is the official
+  # NousResearch plugin `claude-subscription-directsdk`: every turn runs the
+  # unmodified `claude` CLI, logged in with CLAUDE_CODE_OAUTH_TOKEN from this
+  # profile's .env. Install the CLI and the plugin first: ../README.md#claude.
+  # `sonnet` is the CLI's alias for the current Sonnet; `haiku` / `opus` also work.
+  default: sonnet
+  provider: claude-subscription-directsdk-experimental
+  # Xiaomi MiMo stays configured (XIAOMI_* in .env) so you can switch back:
+  # swap the two lines above for these, then `nerdctl restart hermes`.
+  #   default: mimo-v2.6-flash
+  #   provider: xiaomi
+
+terminal:
+  # This profile's own workdir. HERMES_WRITE_SAFE_ROOT=/opt/data is baked into
+  # the official image, so the agent cannot write outside the mounted volume.
+  backend: local
+  cwd: /opt/data/profiles/ons-thuis
+
+agent:
+  # Carried over from the previous deployment (the built-in default is 500).
+  max_turns: 90
+
+# One session per participant in shared rooms — the secure default, kept
+# explicit. Set false only for a single shared "room brain".
+group_sessions_per_user: true
+
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+
+# Homelab MCP server: Multica ticket filing (AGENTS.md "Multica tickets").
+# The URL points at the host's Netbird IP; the literal has drifted before, so
+# verify it matches what photos.internal / git.internal resolve to. The token
+# is resolved at connect time from HOMELAB_MCP_TOKEN in this profile's .env —
+# never hardcode it here. This profile's only tool is multica_ticket_create
+# (enforced server-side); comment this block out to switch ticket filing off.
+mcp_servers:
+  homelab:
+    url: http://100.82.83.52:8742/mcp
+    headers:
+      Authorization: "Bearer ${HOMELAB_MCP_TOKEN}"
+    timeout: 60
+
+# Plugin settings for the Claude provider. `notify` logs one warning per limit
+# window once the account starts drawing paid extra usage. `stop` / `ask`
+# would refuse instead, but they need Claude Code's usage lookup, which a
+# `claude setup-token` login cannot do: every request is then refused. For a
+# hard stop, turn extra usage off in the Claude account settings instead.
+plugins:
+  entries:
+    claude-subscription-directsdk-experimental:
+      settings:
+        extra_usage: notify
+
+# Voice messages in: local speech-to-text with faster-whisper, nothing leaves
+# the box. Needs the `voice` extra installed once — ../README.md#voice.
+# Language stays blank (auto-detect) on purpose: the household speaks Dutch,
+# English and Portuguese (see SOUL.md), and forcing `nl` would mangle the
+# other two. `small` is the floor for that — `base` is weaker off English.
+stt:
+  enabled: true
+  provider: local
+  language: ""
+  local:
+    model: small
+
+# Deliberately no `gateway.multiplex_profiles` here: that flag belongs to the
+# default profile, which is the multiplexing host. A named profile setting it
+# would be ignored or rewritten.
