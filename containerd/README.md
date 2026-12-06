@@ -185,6 +185,8 @@ Neither agent is "the main one": `~/.hermes` is always the multiplexing host and
 
 Hermes runs two Matrix **devices** on one bot account, one per agent. The multiplexing gateway refuses to poll a single token from two profiles, so each gets its own `MATRIX_ACCESS_TOKEN` / `MATRIX_DEVICE_ID`. Pin both — restarting must never mint a fresh device.
 
+`ons-thuis` can file Multica tickets ("maak een ticket…") through the homelab MCP server on the host — no CLI and no Multica credential in the container, just one allowlisted tool. Setup is in `hermes/README.md#multica`.
+
 The root profile's `monthly-repo-updates` cron job is seeded **disabled**: it needs `gh` and a GitHub App that are deliberately not in the image. See `hermes/README.md`.
 
 ### First run

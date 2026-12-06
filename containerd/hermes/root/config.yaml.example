@@ -40,7 +40,9 @@ memory:
 
 # Host-side ops MCP server: service start/stop/restart/status/logs under an
 # operator-approved allowlist (each call is checked server-side; refusals name
-# the missing grant). Root profile only — ons-thuis deliberately has none.
+# the missing grant). Root's principal gets the service ops; ons-thuis talks
+# to the same server as its own principal for Multica ticket filing only
+# (see ../ons-thuis/config.yaml.example).
 #
 # The URL points at the host's Netbird IP; the literal has drifted before, so
 # verify it matches what photos.internal / git.internal resolve to. The token

@@ -50,6 +50,19 @@ memory:
   memory_enabled: true
   user_profile_enabled: true
 
+# Homelab MCP server: Multica ticket filing (AGENTS.md "Multica tickets").
+# The URL points at the host's Netbird IP; the literal has drifted before, so
+# verify it matches what photos.internal / git.internal resolve to. The token
+# is resolved at connect time from HOMELAB_MCP_TOKEN in this profile's .env —
+# never hardcode it here. This profile's only tool is multica_ticket_create
+# (enforced server-side); comment this block out to switch ticket filing off.
+mcp_servers:
+  homelab:
+    url: http://100.82.83.52:8742/mcp
+    headers:
+      Authorization: "Bearer ${HOMELAB_MCP_TOKEN}"
+    timeout: 60
+
 # Plugin settings for the Claude provider. `notify` logs one warning per limit
 # window once the account starts drawing paid extra usage. `stop` / `ask`
 # would refuse instead, but they need Claude Code's usage lookup, which a

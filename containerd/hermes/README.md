@@ -152,6 +152,7 @@ Then fill in, per profile:
 | `MATRIX_ACCESS_TOKEN` / `MATRIX_DEVICE_ID` | **one device per profile** — see below |
 | `MATRIX_RECOVERY_KEY` | the account's existing E2EE recovery key |
 | `MATRIX_HOME_ROOM` / `MATRIX_ALLOWED_ROOMS` | the home/grocery room id for `ons-thuis`, the root room id for `root` |
+| `HOMELAB_MCP_TOKEN` | optional, per profile: the homelab MCP server token — `ons-thuis` files Multica tickets with it. See [Multica](#multica) |
 
 Room ids: Element → room settings → Advanced → *Internal room ID*.
 
@@ -360,6 +361,45 @@ the other two. The first voice message downloads the `small` whisper
 model (about 0.5 GB), so it is slow once.
 
 To turn it off again, set `stt.enabled: false` in that profile's config.
+
+## Multica
+
+`ons-thuis` can file tickets on the Multica board at `http://kanban.internal`
+("maak een ticket…" in the home room). The coding agents pick those up and do
+the work. The rules the bot follows are in `ons-thuis/AGENTS.md`, under
+"Multica tickets". `root` has no ticket access.
+
+Filing goes through the homelab MCP server on the host (the same one `root`
+uses for service ops): the profile gets exactly one tool on it,
+`multica_ticket_create`, enforced server-side. No CLI is installed in the
+container and no Multica credential lives in the profile — the server holds
+the token, so there is nothing here to leak or rotate.
+
+### 1. Token
+
+The server side needs a Multica API token (`mul_…`) — Multica → Settings →
+API Token. It acts as the member who created it, with that member's full
+rights, and tickets show that member as creator; create it from a dedicated
+member if that matters. Whoever runs the homelab MCP server fills it in there
+(not in anything under `hermes-data/`).
+
+### 2. Wire the profile
+
+- `profiles/ons-thuis/.env` — `HOMELAB_MCP_TOKEN`, the value the server
+  issued for the `ons-thuis` principal.
+- `profiles/ons-thuis/config.yaml` — copy the `mcp_servers` block from
+  `ons-thuis/config.yaml.example` (that file is seeded, not mounted). Then
+  `nerdctl restart hermes`.
+
+### 3. Check
+
+In the home room: "maak een ticket: test from Hermes, please close". The bot
+asks for a yes, then replies with the new identifier (e.g. `RAFA-14`); the
+ticket appears on the board assigned to **Claude Byte** with status `todo`,
+so work starts straight away.
+
+To switch it off, comment out the `mcp_servers` block (or empty
+`HOMELAB_MCP_TOKEN`) and restart.
 
 ## Upgrading
 
