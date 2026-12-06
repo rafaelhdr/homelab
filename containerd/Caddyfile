@@ -54,10 +54,13 @@ http://dash.internal {
 	reverse_proxy glance:8080
 }
 
-# Home Assistant. No host port is published, so this site is the only way in.
-# HA rejects proxied requests (400) unless the proxy is in its trusted_proxies,
-# which live in .storage/http — seeded from homeassistant/http.json.
+# Home Assistant. Runs on the host network under ROOTFUL containerd
+# (hostnet/docker-compose.yml), so it isn't on this compose network: Caddy
+# reaches it through the host's LAN IP. Override with HA_UPSTREAM in Caddy's
+# environment if the host IP differs. Requests reach HA from that same host IP,
+# which must be in trusted_proxies (.storage/http, seeded from
+# homeassistant/http.json) or HA answers 400.
 # WebSockets (/api/websocket) are upgraded by Caddy without extra directives.
 http://home.internal {
-	reverse_proxy homeassistant:8123
+	reverse_proxy {$HA_UPSTREAM:192.168.51.17:8123}
 }

@@ -17,7 +17,9 @@
       "error_message": null,
       "use_x_forwarded_for": true,
       "trusted_proxies": [
-        "10.4.0.0/16"
+        "192.168.51.17",
+        "127.0.0.1",
+        "::1"
       ]
     },
     "pending": null,

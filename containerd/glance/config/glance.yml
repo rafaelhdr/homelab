@@ -47,7 +47,7 @@ pages:
               - title: Home Assistant
                 url: http://home.internal
                 # Public, no auth needed.
-                check-url: http://homeassistant:8123/manifest.json
+                check-url: http://192.168.51.17:8123/manifest.json
                 icon: di:home-assistant
               - title: Hermes
                 url: http://hermes.internal

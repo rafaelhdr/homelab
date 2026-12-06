@@ -1,5 +1,5 @@
 ---
-- name: Deploy Kopia homelab backup and Hermes dependencies
+- name: Deploy Kopia homelab backup, Hermes dependencies and the hostnet stack
   hosts: all
   become: true
 
@@ -16,6 +16,8 @@
     #   matrix: the Matrix platform adapter (mautrix[encryption])
     #   voice:  faster-whisper, for local transcription of voice messages (stt: in config.yaml)
     hermes_pm_extras: [matrix, voice]
+    # LAN NIC the Matter devices are on; also PRIMARY_INTERFACE in hostnet/docker-compose.yml.
+    matter_lan_interface: eno0
 
   pre_tasks:
     - name: Look up the backup user's uid
@@ -114,6 +116,58 @@
         executable: /bin/sh
       register: hermes_extras
       changed_when: "'CHANGED' in hermes_extras.stdout"
+
+    # --- Home Assistant + Matter Server (containerd/hostnet/) -------------------
+    # Rootful containerd with host networking: Matter needs the real LAN (IPv6
+    # link-local, mDNS, BlueZ over D-Bus), which rootless can't provide. See
+    # containerd/README.md#home-assistant.
+
+    # matter-server commissions Wi-Fi Matter devices over the host adapter (hci0).
+    - name: Enable and start bluetooth.service
+      ansible.builtin.systemd:
+        name: bluetooth.service
+        enabled: true
+        state: started
+
+    # Matter talks to devices over IPv6 link-local UDP on ephemeral ports (the
+    # matter.js docs advise against pinning 5540), so scope by interface + prefix.
+    # ansible-core only (no community.general), hence the shell + grep for idempotence.
+    - name: Allow Matter (IPv6 link-local UDP) in on the LAN interface
+      ansible.builtin.shell: |
+        set -eu
+        if ufw status | grep -q 'on {{ matter_lan_interface }}.*fe80::/10'; then exit 0; fi
+        ufw allow in on {{ matter_lan_interface }} from fe80::/10 proto udp comment 'Matter (IPv6 link-local, LAN)'
+        echo CHANGED
+      args:
+        executable: /bin/sh
+      register: matter_ufw
+      changed_when: "'CHANGED' in matter_ufw.stdout"
+
+    # Only DATA_ROOT: `--env-file ../.env` would pass every secret of the main
+    # stack into these containers.
+    - name: Write containerd/hostnet/.env
+      ansible.builtin.copy:
+        dest: "{{ compose_dir }}/hostnet/.env"
+        content: "DATA_ROOT={{ data_root }}\n"
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+
+    - name: Create host-network service data dirs (owned by the user, uid 1000 in the containers)
+      ansible.builtin.file:
+        path: "{{ data_root }}/{{ item }}"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0755"
+      loop: [homeassistant-data, matter-server-data]
+
+    - name: Bring up the hostnet stack (rootful nerdctl)
+      ansible.builtin.command:
+        cmd: nerdctl compose up -d
+        chdir: "{{ compose_dir }}/hostnet"
+      register: hostnet_up
+      changed_when: "'Creating container' in hostnet_up.stderr or 'Recreating' in hostnet_up.stderr"
 
   handlers:
     # systemd doesn't pick up an OnCalendar change on an already-running timer from

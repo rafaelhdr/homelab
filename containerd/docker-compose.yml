@@ -239,29 +239,10 @@ services:
       retries: 5
 
   #
-  # Home Assistant
-  # Home automation hub. Container install ("Home Assistant Container"): no
-  # Supervisor and no add-ons, so anything an add-on would provide (MQTT
-  # broker, Zigbee2MQTT, Matter server) becomes its own service here.
-  # Source: https://www.home-assistant.io/installation/linux#docker-compose
+  # Home Assistant + Matter Server live in hostnet/docker-compose.yml, on the
+  # ROOTFUL containerd with host networking (Matter needs the real LAN).
+  # Not included here on purpose: different runtime. See README.md.
   #
-  # Bridge network, not `network_mode: host`. Under rootless containerd "host"
-  # is rootlesskit's network namespace, not the LAN, so it would buy nothing:
-  # mDNS/SSDP discovery can't reach the container either way. Devices are added
-  # by IP instead. Outbound connections to the LAN work, which is all the
-  # Shelly integration needs (HA opens a WebSocket to Gen2+ devices).
-  #
-  # No host port: reachable only through Caddy at http://home.internal.
-  # HA must trust X-Forwarded-For from Caddy or it answers 400: seed
-  # .storage/http from homeassistant/http.json before the first start.
-  #
-  homeassistant:
-    container_name: homeassistant
-    image: ghcr.io/home-assistant/home-assistant:2026.11.3
-    restart: unless-stopped
-    volumes:
-      - ${DATA_ROOT:-.}/homeassistant-data:/config
-      - /etc/localtime:/etc/localtime:ro
 
   #
   # Hermes

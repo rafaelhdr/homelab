@@ -15,7 +15,7 @@ The homelab's containerd/nerdctl Compose stack (Immich, Gitea, Caddy, AdGuard, J
 
 ## Data root
 
-Service data (Immich `library`/`postgres`, `adguard/`, `jellyfin/`, `gitea/`, `hermes-data/`, `plik/`, `multica/`, `homeassistant-data/`) lives under `DATA_ROOT`, which defaults to `.` (this folder) so the stack stays standalone. On the server it points at a directory outside any git tree — set `DATA_ROOT=/home/rafaelhdr/homelab-data` in `.env` to keep live state out of clones (`git clean` can't touch it).
+Service data (Immich `library`/`postgres`, `adguard/`, `jellyfin/`, `gitea/`, `hermes-data/`, `plik/`, `multica/`, `homeassistant-data/`, `matter-server-data/`) lives under `DATA_ROOT`, which defaults to `.` (this folder) so the stack stays standalone. On the server it points at a directory outside any git tree — set `DATA_ROOT=/home/rafaelhdr/homelab-data` in `.env` to keep live state out of clones (`git clean` can't touch it).
 
 ## Notes (Immich)
 
@@ -52,33 +52,69 @@ Dashboard ([source](https://github.com/glanceapp/glance)) at `http://dash.intern
 
 ## Home Assistant
 
-Home automation hub ([docs](https://www.home-assistant.io/installation/linux#docker-compose)), run as **Home Assistant Container**: just HA Core, without the Supervisor or the add-on store. One container, `homeassistant`.
+Home automation hub ([docs](https://www.home-assistant.io/installation/linux#docker-compose)), run as **Home Assistant Container**: just HA Core, without the Supervisor or the add-on store. Two containers, `homeassistant` and `matter-server`, defined in **`hostnet/docker-compose.yml`** and run on the **rootful** (system) containerd with host networking — not in the rootless stack like everything else.
 
-- **Web**: `http://home.internal` (Caddy → `homeassistant:8123`). No host port. AdGuard needs a DNS rewrite `home.internal`, same answer as `photos.internal`. The mobile app works through the same URL.
-- **Config**: two seeds go into `homeassistant-data/` once, before the first start (see First run). After that the live copies are HA's, like Hermes' `config.yaml`.
+### Why rootful + host network
+
+Rootless containerd puts every container behind rootlesskit's NAT (`gvisor-tap-vsock`); even `network_mode: host` there only means rootlesskit's namespace, not the LAN. That NAT breaks IPv6 link-local, mDNS multicast and inbound connections from devices — exactly what Matter runs on. Under rootful containerd, `network_mode: host` is the real host network, so HA and the Matter Server see the LAN like any other machine on it.
+
+Both containers run as **uid 1000** (`user: "1000:1000"`), which under rootful containerd *is* the host user. Files in `DATA_ROOT` stay owned by that user, so `kopia-homelab-backup` (which reads `DATA_ROOT` inside the rootless user namespace, where host root shows up as `nobody`) can still read HA's 0600 `.storage/` files.
+
+Living with two runtimes:
+
+- `nerdctl ps` shows the rootless stack only; **`sudo nerdctl ps`** shows `homeassistant` and `matter-server`. Neither manages the other's containers.
+- The two are separate compose projects (`homelab` and `homelab-hostnet`). Never `include` `hostnet/` from the main file.
+- Host-network containers bind host ports directly: 8123 (HA), 5580 (Matter Server, localhost only), plus mDNS 5353. Don't publish those from the rootless stack.
+- HA isn't on the compose network, so Caddy and Glance reach it at the host's LAN IP (`192.168.51.17:8123`; the Caddyfile reads `HA_UPSTREAM` to override). That IP is AdGuard's too, so it is already a fixed DHCP reservation.
+- `hostnet/.env` holds **only** `DATA_ROOT` (written by Ansible). Don't run with `--env-file ../.env`: nerdctl passes `--env-file` through to every container, leaking all of the main stack's secrets into them.
+
+### Host requirements (applied by `just deploy`)
+
+- `bluetooth.service` enabled: the Matter Server commissions Wi-Fi devices over the host adapter (`hci0`) through BlueZ/D-Bus. BlueZ's default D-Bus policy lets uid 1000 use it.
+- ufw: `allow in on eno0 from fe80::/10 proto udp`. Matter talks to devices over IPv6 link-local UDP on ephemeral ports, so the rule is scoped by interface and prefix, not port. ufw's stock rules already allow mDNS.
+- The LAN has **no routable IPv6** (no router advertisements; `eno0` only has a link-local address). Matter works on link-local alone: the plug was commissioned and is controlled over `fe80::…%eno0`.
+
+### Config and data
+
+- **Web**: `http://home.internal` (Caddy → `192.168.51.17:8123`). AdGuard needs a DNS rewrite `home.internal`, same answer as `photos.internal`. The mobile app works through the same URL. Port 8123 is closed on the LAN by ufw, but reachable over NetBird (`wt0` bypasses ufw); HA's own login protects it.
+- **Seeds** (once, before the first start; see First run). After that the live copies are HA's, like Hermes' `config.yaml`.
   - `homeassistant/configuration.yaml.example` → `configuration.yaml`: HA's default config.
-  - `homeassistant/http.json` → `.storage/http`: HA's HTTP settings, with `X-Forwarded-For` trusted from the compose network (`10.4.0.0/16`). Without it, HA answers every request that comes through Caddy with **400 Bad Request**.
+  - `homeassistant/http.json` → `.storage/http`: HA's HTTP settings, trusting `X-Forwarded-For` from the host's own LAN IP (`192.168.51.17`, which is where Caddy's requests come from through rootlesskit) and localhost. Without it, HA answers every request through Caddy with **400 Bad Request**.
 - **Why not `http:` in `configuration.yaml`**: in current releases (seen on 2026.11.3), HA moves the YAML `http:` block into `.storage/http` as a *pending trial*. An admin has to confirm it in the UI within 5 minutes, or HA reverts to the last confirmed config, which has no proxy settings. On a fresh install no admin exists yet, so it always reverts, and after that HA ignores the YAML block for good. Seeding `.storage/http` directly skips the trial. To change these settings later, use Settings → System → Network in the UI, and confirm within 5 minutes.
-- **Data**: `./homeassistant-data` (under `DATA_ROOT`) holds `configuration.yaml`, `.storage/` (users, device and entity registries, integration config entries), and `home-assistant_v2.db` (SQLite history). It's backed up by `kopia-homelab-backup`, and the SQLite dump picks up the recorder DB automatically. `deps/`, `tts/`, logs and HA's own `backups/` are excluded. Never commit it (gitignored).
+- **Data**: `homeassistant-data/` (under `DATA_ROOT`) holds `configuration.yaml`, `.storage/` (users, device and entity registries, integration config entries), and `home-assistant_v2.db` (SQLite history). `matter-server-data/` holds the **Matter fabric** (keys and commissioned nodes) — lose it and every Matter device has to be factory reset and re-paired. Both are backed up by `kopia-homelab-backup`; the SQLite dump picks up the recorder DB automatically. HA's `deps/`, `tts/`, logs and own `backups/` are excluded. Never commit either.
+- `/run/dbus` is mounted into HA too, for its Bluetooth integration (part of `default_config`). It logs one error about missing `NET_ADMIN`/`NET_RAW` ("automatic adapter recovery is unavailable"); that's harmless and deliberately not granted.
 
-### How it reaches devices (and what it can't do here)
+### Matter
 
-The stack runs on **rootless** containerd, so each container gets its own network behind rootlesskit's NAT (`gvisor-tap-vsock`). Even `network_mode: host` would mean rootlesskit's namespace, not the LAN. So that's why HA runs on the normal compose network like everything else. Here's what works and what doesn't:
+The Matter Server is [matterjs-server](https://github.com/matter-js/matterjs-server) (the Python `python-matter-server` is discontinued; this is its drop-in replacement). HA's Matter integration connects to it at **`ws://localhost:5580/ws`**. Its WebSocket API and dashboard have no authentication, so it listens on `127.0.0.1` only; for the dashboard, `ssh -L 5580:127.0.0.1:5580 <host>` and open `http://localhost:5580`.
+
+**Pairing a new Wi-Fi Matter device** (no Google/Apple Home involved):
+
+1. Put the device within ~1 m of the server (the internal Bluetooth has short range) and into Matter pairing mode.
+2. The Matter Server needs the Wi-Fi credentials it hands to the device: set once via the WebSocket API command `set_wifi_credentials` (stored in `matter-server-data/`). The IoT Wi-Fi network must be on the same LAN (layer 2) as the server: Matter uses link-local multicast.
+3. In HA: Settings → Devices & services → Matter → **Add device**, or the API command `commission_with_code` with the 11-digit code. Pairing takes about 30–60 s.
+4. Afterwards the device can move anywhere with 2.4 GHz Wi-Fi coverage; no DHCP reservation needed, the server re-finds it over mDNS.
+
+**Paired devices**:
+
+- **KlikAanKlikUit MACC-2300S** smart plug (Trust International, node 8, firmware 1.1.14). Matter over Wi-Fi plus a 433 MHz Start-Line receiver. Pairing mode: one **short press** → LED blinks green for **5 min** (a green blink that stops after ~12 s is the 433 MHz remote-learning mode instead). Matter reset: hold 15 s until red blink, then hold 6 s again → 4 clicks. 2.4 GHz Wi-Fi only.
+
+### Devices without Matter
 
 | | Works? | Notes |
 |---|---|---|
-| HA → device on the LAN (HTTP, WebSocket, TCP) | ✅ | NAT'd outbound, like any container reaching the internet. Most local integrations work this way, Shelly included. |
+| HA → device on the LAN (HTTP, WebSocket, TCP) | ✅ | Most local integrations, Shelly and ESPHome included. |
+| Device → HA on the LAN (webhooks, a device's "outbound WebSocket") | ✅ | Via `http://home.internal`; port 8123 directly needs a ufw rule. |
+| Auto-discovery (mDNS/zeroconf, SSDP, DHCP) | ✅ | Host network. Discovered devices show up under Settings → Devices & services. |
 | Cloud integrations (Tuya, Google, …) | ✅ | Outbound internet. |
-| Device → HA on the LAN (webhooks, a device's "outbound WebSocket") | ⚠️ | Has to go to `http://home.internal` (port 80, Caddy) or a published port. Battery-powered Shelly devices need this; mains-powered ones don't. |
-| Auto-discovery (mDNS/zeroconf, SSDP, DHCP) | ❌ | Multicast never reaches the container. Add devices **by IP** (Settings → Devices & services → Add integration → *name* → enter host). Give each device a DHCP reservation so its IP never changes. |
-| Matter / Thread, HomeKit Bridge, Sonos, Chromecast push | ❌ | They need host networking and IPv6/multicast. That would mean running HA outside rootless containerd. |
-| USB radios (Zigbee/Z-Wave sticks) | ⚠️ | Prefer a **network** coordinator (e.g. an Ethernet/PoE Zigbee coordinator such as SLZB-06). ZHA or Zigbee2MQTT talk to it over TCP, so nothing is passed through. A USB stick needs `devices:` passthrough, and the host user must be able to open `/dev/ttyUSB*`. |
+| Thread devices | ⚠️ | Need a Thread border router on the LAN and routable IPv6 (RA processing on the host); not set up. |
+| USB radios (Zigbee/Z-Wave sticks) | ⚠️ | Add `devices: ["/dev/serial/by-id/<id>:/dev/ttyUSB0"]` to `homeassistant`. As uid 1000 the host user must be in the `uucp` group to open the port (add `group_add` for it). |
 
 ### The Shelly switch
 
-The current device is a **Shelly 1 Mini Gen3** (`shelly1minig3-5432045e31e8`) at `192.168.51.186`, with no device password. Gen2+ Shelly devices speak RPC over a WebSocket that **HA opens to the device**. That direction works fine here, and state changes are pushed to HA over that connection right away, without polling. Tested with a throwaway instance on `homelab_default`: the integration added the device by IP and created `switch.shelly1minig3_5432045e31e8` (the relay), `binary_sensor.…_input_0` (the wall-switch input), a restart button and a firmware `update` entity.
+The current device is a **Shelly 1 Mini Gen3** (`shelly1minig3-5432045e31e8`) at `192.168.51.186`, with no device password. Gen2+ Shelly devices speak RPC over a WebSocket that **HA opens to the device**, and state changes are pushed to HA over that connection right away, without polling. The integration created `switch.shelly1minig3_5432045e31e8` (the relay), `binary_sensor.…_input_0` (the wall-switch input), a restart button and a firmware `update` entity.
 
-1. Settings → Devices & services → **Add integration** → *Shelly* → host `192.168.51.186`.
+1. Settings → Devices & services → **Add integration** → *Shelly* → host `192.168.51.186` (or accept the discovered device).
 2. Reserve that IP in the router's DHCP, so the config entry keeps pointing at the right device.
 3. Optional: set a device password in the Shelly web UI first (`http://192.168.51.186` → Settings → Authentication). HA will then ask for it.
 
@@ -86,32 +122,35 @@ The current device is a **Shelly 1 Mini Gen3** (`shelly1minig3-5432045e31e8`) at
 
 For each new device, check how its HA integration connects. The integration page lists its **IoT class**:
 
-- **Local polling / Local push where HA connects out** (Shelly, ESPHome, Tasmota, WLED, Hue bridge, most IP devices): add by IP. Nothing else is needed.
-- **Needs an MQTT broker** (Tasmota-MQTT, Zigbee2MQTT, Frigate, …): add a `mosquitto` service to this compose file. There are no add-ons in Container mode, so every "add-on" becomes its own service. Point the integration at `mosquitto:1883`.
-- **Zigbee**: a network coordinator plus ZHA (built in) is the simplest setup here. Use Zigbee2MQTT (its own service + Mosquitto) if you want its wider device support.
-- **Matter / Thread / HomeKit devices**: don't work with this setup (see table above). If they become important, HA has to move to the host network outside rootless containerd. That's a bigger change, so plan it in its own issue.
+- **Local polling / Local push** (Shelly, ESPHome, Tasmota, WLED, Hue bridge, most IP devices): usually discovered automatically; otherwise add by IP.
+- **Matter**: see [Matter](#matter) above.
+- **Needs an MQTT broker** (Tasmota-MQTT, Zigbee2MQTT, Frigate, …): add a `mosquitto` service. There are no add-ons in Container mode, so every "add-on" becomes its own service. With HA on the host network, either put Mosquitto in `hostnet/` too (host network, `localhost:1883`) or in the rootless stack with a published port.
+- **Zigbee**: a USB coordinator (see the table) or a network coordinator, plus ZHA (built in). Use Zigbee2MQTT (its own service + Mosquitto) if you want its wider device support.
 
 ### First run
 
 ```bash
 cd containerd
 D=${DATA_ROOT:-.}/homeassistant-data   # DATA_ROOT as set in .env
-mkdir -p "$D"
+mkdir -p "$D" "${DATA_ROOT:-.}/matter-server-data"
 cp homeassistant/configuration.yaml.example "$D/configuration.yaml"
 touch "$D"/{automations,scripts,scenes}.yaml   # configuration.yaml !includes them
 mkdir -p "$D/.storage"
 cp homeassistant/http.json "$D/.storage/http"   # trust Caddy (see Config above)
-nerdctl compose up -d homeassistant
-nerdctl compose up -d --force-recreate caddy    # picks up the new site
+grep '^DATA_ROOT=' .env > hostnet/.env          # only DATA_ROOT (Ansible does this too)
+sudo systemctl enable --now bluetooth
+(cd hostnet && sudo nerdctl compose up -d)
+nerdctl compose up -d --force-recreate caddy    # picks up the site
 ```
 
 1. AdGuard: DNS rewrite `home.internal`, same answer as `photos.internal`.
 2. Open `http://home.internal` and go through onboarding (owner account, location, units).
-3. Add the Shelly (above).
+3. Settings → Devices & services → Add integration → **Matter** → URL `ws://localhost:5580/ws`.
+4. Add the Shelly (above).
 
 ### Bumping the version
 
-`image: ghcr.io/home-assistant/home-assistant:<version>` in `docker-compose.yml`, then `nerdctl compose up -d homeassistant`. HA migrates its own `.storage` and DB on start. Read the release notes' **Backward-incompatible changes** section first. HA releases monthly (`YYYY.MM.patch`).
+HA: `image: ghcr.io/home-assistant/home-assistant:<version>` in `hostnet/docker-compose.yml`, then `cd hostnet && sudo nerdctl compose up -d homeassistant`. HA migrates its own `.storage` and DB on start. Read the release notes' **Backward-incompatible changes** section first. HA releases monthly (`YYYY.MM.patch`). Matter Server: same, `ghcr.io/matter-js/matterjs-server:<version>`.
 
 ## Multica
 

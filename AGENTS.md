@@ -3,10 +3,11 @@
 ## Project
 
 Containerd/nerdctl Compose stack for the homelab — Immich, Gitea, Caddy, AdGuard,
-Jellyfin, Hermes, Plik, Multica, Glance, Home Assistant, all defined in `containerd/docker-compose.yml` (see
+Jellyfin, Hermes, Plik, Multica, Glance in `containerd/docker-compose.yml`, plus Home Assistant and its Matter Server in `containerd/hostnet/` (see
 `containerd/README.md` for per-service notes). Host-level config (systemd units)
 is applied with Ansible via `just deploy` (`ansible/playbook.yml`), which also
-installs Hermes' dependency extras (`matrix`, `voice`) into the running container.
+installs Hermes' dependency extras (`matrix`, `voice`) into the running container,
+and sets up the hostnet stack (bluetooth.service, a ufw rule for Matter, `hostnet/.env`, `nerdctl compose up -d`).
 
 This repo used to be a single-node K3s/Helmfile homelab on host `khadas`
 (`10.250.163.241`). The K3s stack, the Helmfile releases (`k8s/`, `values/`,
@@ -18,6 +19,13 @@ cluster (Radarr, Prowlarr, Homepage) live in the *private* repo's `FUTURE.md`.
 
 - `nerdctl compose`, never `docker compose` — named volumes resolve differently
   (`homelab_*` prefix) and mixing the two creates empty volumes.
+- **Exception: `containerd/hostnet/`** (Home Assistant + Matter Server) runs on
+  the *rootful* containerd with `network_mode: host` — `sudo nerdctl compose up -d`
+  from that folder. Matter needs the real LAN (IPv6 link-local, mDNS, BlueZ),
+  which rootless can't give. Separate compose project; never `include` it from
+  the main file. Its `.env` holds only `DATA_ROOT` — never `--env-file ../.env`
+  (nerdctl forwards it into the containers, leaking every secret). Containers
+  run as uid 1000 so the backup can read their data.
 - Service data lives under `DATA_ROOT` (see `containerd/README.md`), outside any
   git tree on the server. Never commit it.
 - `containerd/docker-compose.yml` is the single source of truth for the Immich
@@ -57,7 +65,8 @@ If a live SQLite file comes back corrupt (it was copied mid-write), use its twin
 │   ├── Caddyfile
 │   ├── README.md               # Per-service notes (data layout, gotchas)
 │   ├── hermes/                 # Hermes personas + .example config seeds
-│   ├── homeassistant/          # Home Assistant configuration.yaml seed
+│   ├── homeassistant/          # Home Assistant configuration.yaml + .storage/http seeds
+│   ├── hostnet/                # ROOTFUL compose project: Home Assistant + Matter Server (host network)
 │   └── glance/                 # Glance module, `include`d by the main compose file
 │       ├── docker-compose.yml  #   glance + claude-usage + container-stats services
 │       ├── config/             #   glance.yml + widgets/ (one file per widget)
